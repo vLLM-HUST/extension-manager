@@ -387,6 +387,14 @@ def evidence_counts(paths: list[str]) -> tuple[int, int]:
     return messages, size
 
 
+def start_evidence_counts(run_dir: Path) -> tuple[int, int]:
+    from experiments.formal_campaign.h4_pair_activation import final_host_bytes
+
+    guard = load_object(run_dir / "activation/activation-guard-receipt.json")
+    journal = final_host_bytes(run_dir, guard)
+    return journal.count(b"\n"), len(journal)
+
+
 def port_closed(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=1):
@@ -819,7 +827,15 @@ def execute_start(
                 ]
     else:
         assert ready is not None
-    messages, evidence_size = evidence_counts(definition.get("evidence_paths", []))
+    if source_owned:
+        messages = evidence_size = None
+        if not failure:
+            try:
+                messages, evidence_size = start_evidence_counts(run_dir)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                failure = {"phase": "evidence_counts", "class": type(exc).__name__}
+    else:
+        messages, evidence_size = evidence_counts(definition.get("evidence_paths", []))
     child_bindings = {
         "raw_log": bind_file(raw_log, output_root),
         "request_results": bind_file(request_results, output_root),
@@ -917,6 +933,10 @@ def execute_start(
 
                 verify_start(record, raw, output_root)
         except (ValueError, OSError, KeyError, TypeError) as exc:
+            if source_owned:
+                raw["resources"].update(process_messages=None, evidence_bytes=None)
+                raw_path.write_text(json.dumps(raw, indent=2, sort_keys=True) + "\n")
+                artifacts["raw_measurement"] = bind_file(raw_path, output_root)
             record["metrics"] = {}
             record["status"] = "failed"
             record["failure"] = {

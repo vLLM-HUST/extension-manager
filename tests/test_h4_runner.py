@@ -472,8 +472,67 @@ def test_failed_qualification_has_no_product_or_http_timestamp(tmp_path, cleanup
     path = tmp_path / "runs" / record["start_id"] / "raw-measurement.json"
     raw = json.loads(path.read_bytes())
     assert raw["startup_start_ns"] is raw["ready_ns"] is None
+    assert (
+        raw["resources"]["process_messages"]
+        is raw["resources"]["evidence_bytes"]
+        is None
+    )
     assert "entry_release_ns" not in raw
     assert all(v is None for v in raw["startup_phases"].values())
     jsonschema.Draft7Validator(
         json.loads((SCRIPT_DIR / "h4-raw-artifact.schema.json").read_bytes())
     ).validate(raw)
+
+
+def test_start_evidence_uses_only_own_final_snapshot(tmp_path):
+    runner = load_runner()
+    guards = []
+    for repetition in (1, 2, 3):
+        run = tmp_path / f"cell-r{repetition}-ecpa"
+        folder = run / "activation"
+        folder.mkdir(parents=True)
+        payload = b'{"label":"\xc3\xa9"}\n' * repetition
+        final = folder / "final-Host-byte-snapshot.jsonl"
+        final.write_bytes(payload)
+        (folder / "ready-Host-byte-snapshot.jsonl").write_bytes(payload[:15])
+        digest = hashlib.sha256(payload).hexdigest()
+        guard = dict(
+            passed=True,
+            final_original_journal=dict(
+                byte_exact_snapshot=dict(path=str(final), sha256=digest),
+                original_identity=dict(size=len(payload)),
+                original_sha256=digest,
+            ),
+        )
+        receipt = folder / "activation-guard-receipt.json"
+        receipt.write_text(json.dumps(guard))
+        guards.append(guard)
+        assert runner.start_evidence_counts(run) == (repetition, len(payload))
+    receipt.write_text(json.dumps(guards[0]))
+    with pytest.raises(ValueError, match="another start"):
+        runner.start_evidence_counts(run)
+    receipt.write_text(json.dumps(guards[-1]))
+    final.unlink()
+    with pytest.raises(ValueError):
+        runner.start_evidence_counts(run)
+
+
+@pytest.mark.parametrize("raw", [b"", b"{} ", b"{}\n\n", b" \n"])
+def test_unusable_journal_cannot_become_zero(tmp_path, raw):
+    runner = load_runner()
+    folder = tmp_path / "activation"
+    folder.mkdir()
+    path = folder / "final-Host-byte-snapshot.jsonl"
+    path.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    guard = dict(
+        passed=True,
+        final_original_journal=dict(
+            byte_exact_snapshot=dict(path=str(path), sha256=digest),
+            original_identity=dict(size=len(raw)),
+            original_sha256=digest,
+        ),
+    )
+    (folder / "activation-guard-receipt.json").write_text(json.dumps(guard))
+    with pytest.raises(ValueError, match="incomplete"):
+        runner.start_evidence_counts(tmp_path)

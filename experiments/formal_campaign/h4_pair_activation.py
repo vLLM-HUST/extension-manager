@@ -206,6 +206,27 @@ class PeerListener:
         return connection, address
 
 
+def final_host_bytes(run_dir, guard):
+    """Only the final snapshot for this start, including its ready prefix once."""
+    journal = guard["final_original_journal"]
+    ref = journal["byte_exact_snapshot"]
+    expected = Path(run_dir).resolve() / "activation/final-Host-byte-snapshot.jsonl"
+    require(
+        Path(ref["path"]) == expected, "final Host journal belongs to another start"
+    )
+    require(expected.is_file(), "final Host journal missing")
+    raw = checked(ref)
+    require(
+        guard["passed"] is True
+        and raw.endswith(b"\n")
+        and all(line.strip() for line in raw.splitlines())
+        and journal["original_sha256"] == sha(raw)
+        and journal["original_identity"]["size"] == len(raw),
+        "final Host journal incomplete or changed",
+    )
+    return raw
+
+
 def snapshot_original(path, output, name):
     before = path.stat()
     raw = path.read_bytes()
@@ -1255,7 +1276,7 @@ def verify_archived_activation(
             "archived baseline context differs",
         )
     ready_raw = checked(ready["ready_original_journal"]["byte_exact_snapshot"])
-    final_raw = checked(final["final_original_journal"]["byte_exact_snapshot"])
+    final_raw = final_host_bytes(run_dir, final)
     require(
         final_raw.startswith(ready_raw)
         and ready["ready_original_journal"]["original_sha256"] == sha(ready_raw)
@@ -1303,6 +1324,8 @@ def verify_archived_activation(
         "raw_artifacts": refs,
         "independent_epoch_archive": reference(resource_archive),
         "original_journal": final["final_original_journal"],
+        "process_messages": len(final_raw.splitlines()),
+        "evidence_bytes": len(final_raw),
         "native_KV_completion_claim": False,
         "public_release_claim": False,
     }

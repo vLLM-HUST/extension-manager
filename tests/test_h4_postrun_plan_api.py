@@ -83,7 +83,13 @@ def archived(tmp_path, monkeypatch):
         path = write(name, boundary.raw)
         return {
             "original_path": "/CPU-original-loader-journal",
-            "original_identity": {"device": 1, "inode": 2, "uid": 0, "mode": 384},
+            "original_identity": {
+                "device": 1,
+                "inode": 2,
+                "uid": 0,
+                "mode": 384,
+                "size": len(boundary.raw),
+            },
             "original_sha256": activation.sha(boundary.raw),
             "byte_exact_snapshot": activation.reference(path),
         }
@@ -101,7 +107,7 @@ def archived(tmp_path, monkeypatch):
         **copy.deepcopy(ready),
         "timed_out": False,
         "remaining_exact_epochs": [],
-        "final_original_journal": journal("final.bin"),
+        "final_original_journal": journal("final-Host-byte-snapshot.jsonl"),
         "final_live_roster": roster,
     }
     write("activation-ready.json", ready)
@@ -150,6 +156,11 @@ def test_real_compiled_plan_reaches_complete_archival_verification(archived):
     assert result["schema"] == "ecpa-h4-recomputed-pair-lifecycle-activation/v1"
     assert result["arm"] == "vanilla-vllm-entry-points"
     assert set(result["roster"]) == set(activation.EPS)
+    assert result["process_messages"] == 8
+    assert (
+        result["evidence_bytes"]
+        == (archived[0] / "activation/final-Host-byte-snapshot.jsonl").stat().st_size
+    )
     assert (
         result["native_KV_completion_claim"] is result["public_release_claim"] is False
     )
@@ -189,7 +200,9 @@ def test_real_non_loader_obligation_plan_rejected(archived):
 
 def test_later_original_journal_tamper_still_rejected(archived):
     root, *_ = archived
-    (root / "activation/final.bin").write_bytes(b"changed original journal\n")
+    (root / "activation/final-Host-byte-snapshot.jsonl").write_bytes(
+        b"changed original journal\n"
+    )
     with pytest.raises(ValueError, match="changed"):
         verify(archived)
 
@@ -209,11 +222,14 @@ def test_rehashed_journal_cannot_hide_invalid_calls(archived, mutation):
             rows.pop()
         if mutation == "reversed":
             rows[-2], rows[-1] = rows[-1], rows[-2]
-        journal = root / f"{stage}.bin"
+        journal = root / (
+            "ready.bin" if stage == "ready" else "final-Host-byte-snapshot.jsonl"
+        )
         journal.write_bytes(b"".join(rows))
         path = root / receipt
         document = json.loads(path.read_bytes())
         ref = document[f"{stage}_original_journal"]
+        ref["original_identity"]["size"] = journal.stat().st_size
         ref["byte_exact_snapshot"] = activation.reference(journal)
         ref["original_sha256"] = activation.sha(journal.read_bytes())
         path.write_bytes(activation.canonical(document))

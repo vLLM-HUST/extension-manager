@@ -295,6 +295,11 @@ def verify_start(record, raw, artifact_root):
         else:
             paths[name] = checked(root, reference)
     if not complete:
+        if any(
+            raw.get("resources", {}).get(k) is not None
+            for k in ("process_messages", "evidence_bytes")
+        ):
+            raise ValueError("failed start cannot claim Host evidence costs")
         if record.get("cleanup", {}).get("devices_reclaimed"):
             from experiments.formal_campaign.h4_npu_observation import mapping_pin
 
@@ -340,6 +345,10 @@ def verify_start(record, raw, artifact_root):
     result = verify_archived_activation(
         run_dir, raw["launch_definition"], expected, resource_archive=paths["resources"]
     )
+    for key in ("process_messages", "evidence_bytes"):
+        count = raw["resources"].get(key)
+        if type(count) is not int or count <= 0 or count != result[key]:
+            raise ValueError(f"{key} differs from final Host journal")
     ready = json.loads((run_dir / "activation" / "activation-ready.json").read_bytes())
     product = (
         ready["actual_manager"] if ready["arm"] == "ecpa" else ready["actual_host"]

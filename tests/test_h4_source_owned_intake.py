@@ -295,7 +295,13 @@ def test_cost_chain_replays_manager_and_parallel_workers(tmp_path, intake, monke
     raw.update(
         launch_definition={"environment": {"ECPA_H4_MAPPING_SHA256": "a" * 64}},
         requests=[{"dispatch_ns": raw["ready_ns"] + 10}],
-        resources=dict(cpu_ms=1, peak_host_rss_bytes=1, peak_device_memory_bytes=1),
+        resources=dict(
+            cpu_ms=1,
+            peak_host_rss_bytes=1,
+            peak_device_memory_bytes=1,
+            process_messages=8,
+            evidence_bytes=512,
+        ),
         entry_release_ns=cost["entry_release_ns"],
     )
     refs = {}
@@ -348,11 +354,20 @@ def test_cost_chain_replays_manager_and_parallel_workers(tmp_path, intake, monke
         lambda *args: dict(archive, device_coverage="observed"),
     )
     monkeypatch.setattr(
-        h4_pair_activation, "verify_archived_activation", lambda *a, **kw: {}
+        h4_pair_activation,
+        "verify_archived_activation",
+        lambda *a, **kw: dict(process_messages=8, evidence_bytes=512),
     )
     assert intake.verify_start(record, raw, tmp_path)["cost_observation"][
         "qualification_excluded"
     ]
+    for key in ("process_messages", "evidence_bytes"):
+        original = raw["resources"][key]
+        for bad in (None, 0, original + 1, True):
+            raw["resources"][key] = bad
+            with pytest.raises(ValueError, match=key):
+                intake.verify_start(record, raw, tmp_path)
+        raw["resources"][key] = original
     broken = json.loads(json.dumps(closure))
     broken["sources"]["accelerator"]["native_ELF"]["ops.so"] = "changed"
     with pytest.raises(ValueError, match="installed runtime"):

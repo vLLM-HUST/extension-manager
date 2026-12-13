@@ -129,3 +129,24 @@ The sampler waits 0.25 seconds between completed observations. The
 registered device command runs synchronously with a five-second timeout.
 Report the observed sampling gaps, including command latency, when
 interpreting peak resource measurements.
+
+
+## Per-start Host evidence costs
+
+For source-owned lifecycle runs keep the required launch field
+`evidence_paths` empty (`[]`). Static paths are ignored in this mode.
+The only counted file is the current start's
+`activation/final-Host-byte-snapshot.jsonl`, captured by the wrapper before
+termination. Its reference, digest and original byte size come from
+`activation-guard-receipt.json` via the hashed process snapshot.
+`process_messages` counts complete Host JSONL events across all processes
+and event kinds, including startup and warmup. `evidence_bytes` counts exact
+file bytes including LF. These per-start totals measure Host evidence traffic,
+not all IPC or per-request overhead. The ready prefix, original file, handoff,
+timing traces and other archive copies contribute no additional counts.
+
+The analyzer replays both snapshots and verifies each event's launch and plan,
+then checks both raw totals against the final journal before accepting metrics.
+Missing, empty, partial or foreign final snapshots cannot yield a completed
+start. Failed starts retain available artifacts, null raw costs and no metrics.
+Legacy static path counting and the sampled bridge retain their own scopes.
