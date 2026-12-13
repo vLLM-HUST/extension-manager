@@ -240,7 +240,15 @@ def install_manual_activation(
                 else "baseline-explicit-callable"
             ),
         )
-        for name, function in (*loaded.items(), (target_name, manual)):
+        calls = list(loaded.items())
+        position = len(calls)
+        if profile is not None and os.getenv("ECPA_H4_SOURCE_OWNED_PAIR") == "1":
+            profiler = "request_lifecycle_profiler"
+            if profiler not in loaded:
+                raise RuntimeError("H4 manual pair requires the Profiler entry point")
+            position = list(loaded).index(profiler)
+        calls.insert(position, (target_name, manual))
+        for name, function in calls:
             plugins._invoke_general_plugin(name, function)
             if getattr(function, "__vllm_reinit_after_fork__", False) is True:
                 plugins._fork_reinitializers[name] = function

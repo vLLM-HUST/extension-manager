@@ -127,6 +127,12 @@ class PairBoundaries(unittest.TestCase):
             )
         )
 
+    def test_reversed_pair_in_single_worker_rejected(self):
+        rows = self.raw.splitlines(keepends=True)
+        rows[-2], rows[-1] = rows[-1], rows[-2]
+        with self.assertRaisesRegex(ValueError, "invocation order"):
+            self.roster(b"".join(rows))
+
     def test_one_EP_cannot_fill_both(self):
         raw = (
             b"\n".join(

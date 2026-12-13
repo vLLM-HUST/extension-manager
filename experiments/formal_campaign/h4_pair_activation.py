@@ -111,6 +111,7 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
 
     require(raw.endswith(b"\n"), "incomplete original Host journal tail")
     roster = {name: {} for name in EPS}
+    first_invoked = {}
     for line in raw.splitlines():
         event = parse_host_event(line)
         require(
@@ -145,6 +146,7 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
             and event["observation_kind"] == "loader_lifecycle"
         ):
             slot = (process["role"], process["ordinal"])
+            first_invoked.setdefault(slot, ep["name"])
             if slot in roster[ep["name"]]:
                 require(
                     roster[ep["name"]][slot]["process"] == process,
@@ -161,6 +163,10 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
             "two-MOD loader slot coverage incomplete: " + name,
         )
     for slot in SLOTS:
+        require(
+            first_invoked[slot] == "ascend_kvcompress",
+            "H4 invocation order must be KVCompress then Profiler",
+        )
         require(
             roster["ascend_kvcompress"][slot]["process"]
             == roster["request_lifecycle_profiler"][slot]["process"],
@@ -577,6 +583,7 @@ def execute(spec_path, arm, expected_sha256):
     trace = output / "product-trace"
     trace.mkdir(mode=0o700)
     env["ECPA_H4_PRODUCT_TRACE"] = str(trace)
+    env["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
     env["TRITON_CACHE_DIR"] = str(output / "triton-cache")
     manager = host = listener = process = None
     epoch = None
