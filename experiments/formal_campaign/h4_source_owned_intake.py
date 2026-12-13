@@ -196,6 +196,39 @@ def verify_cost_observation(raw, cost, launch, archive, expected_root, product):
     }
 
 
+def verify_runtime_roles(closure, spec):
+    """Check the bound probe covered every declared wheel and import origin."""
+    runtime = closure["actual_runtime"]
+    expected = set(spec["runtime_wheels"])
+    if (
+        closure["schema"] != "ecpa-h3-actual-runtime-source-closure/v1"
+        or runtime["python"] != spec["python"]
+        or not {"manager", "host", "accelerator"} <= expected
+        or set(runtime["distributions"]) != expected
+        or set(closure["sources"]) != expected
+    ):
+        raise ValueError("runtime closure roles or interpreter differ")
+    for role, dist in runtime["distributions"].items():
+        if (
+            dist["origin"] not in dist["payload"]
+            or not closure["sources"][role]["Python"]
+        ):
+            raise ValueError("runtime import origin or source coverage differs")
+        installed = {}
+        for path, digest in dist["payload"].items():
+            parts = path.split("/")
+            for index in range(1, len(parts)):
+                installed.setdefault("/".join(parts[index:]), []).append(digest)
+        sources = closure["sources"][role]
+        for group in ("Python", "native_ELF"):
+            for name, digest in sources[group].items():
+                relative = name.split(".data/purelib/")[-1].split(".data/platlib/")[-1]
+                if installed.get(relative) != [digest]:
+                    raise ValueError(
+                        "wheel source differs from installed runtime payload"
+                    )
+
+
 def verify_device_cleanup(root, record, pin):
     """A failed cleanup remains negative. Replay any positive claim from raw SMI."""
     from experiments.formal_campaign.h4_npu_observation import (
@@ -338,6 +371,13 @@ def verify_start(record, raw, artifact_root):
             != (run_dir / "activation/activation-ready.json").resolve()
         ):
             raise ValueError("activation readiness belongs to another start")
+        closure_path = checked(root, cost["runtime_closure"])
+        if (
+            closure_path
+            != (run_dir / "activation/actual-runtime-source-closure.json").resolve()
+        ):
+            raise ValueError("runtime closure belongs to another start")
+        verify_runtime_roles(json.loads(closure_path.read_bytes()), spec)
         release = cost["entry_release_ns"]
         if (
             type(release) is not int

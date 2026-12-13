@@ -651,6 +651,10 @@ def execute_start(
                     "phase_bins": "product-trace/v1",
                     "product_traces": refs,
                     "activation_ready": bind_file(activation_ready, output_root),
+                    "runtime_closure": bind_file(
+                        activation_ready.parent / "actual-runtime-source-closure.json",
+                        output_root,
+                    ),
                     "measurement_scope": "actual-product-Popen-to-health200",
                 }
                 startup_start = product_timing["product_popen_before_ns"]
@@ -702,7 +706,14 @@ def execute_start(
             log.write(f"\nrunner failure: {exc}\n".encode())
         finally:
             if sampler is not None and sampler.thread.is_alive():
-                sampled_resources = sampler.finish()
+                try:
+                    sampled_resources = sampler.finish()
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    log.write(f"resource finalization failure: {exc}\n".encode())
+                    failure = failure or {
+                        "phase": "resources",
+                        "class": type(exc).__name__,
+                    }
             if process is not None:
                 if source_owned and sampler is not None:
                     terminate_source_owned(process, sampler, run_dir)
@@ -759,9 +770,18 @@ def execute_start(
     device_observation = None
     if device_check:
         if source_owned:
-            result = subprocess.run(
-                device_check, env=env, capture_output=True, check=False
-            )
+            try:
+                result = subprocess.run(
+                    device_check, env=env, capture_output=True, check=False
+                )
+            except OSError as exc:
+                result = subprocess.CompletedProcess(
+                    device_check, -1, b"", str(exc).encode()
+                )
+                failure = failure or {
+                    "phase": "device_cleanup",
+                    "class": type(exc).__name__,
+                }
             device_stdout = run_dir / "device-cleanup.stdout"
             device_stderr = run_dir / "device-cleanup.stderr"
             device_stdout.write_bytes(result.stdout)
@@ -896,7 +916,7 @@ def execute_start(
                 )
 
                 verify_start(record, raw, output_root)
-        except ValueError as exc:
+        except (ValueError, OSError, KeyError, TypeError) as exc:
             record["metrics"] = {}
             record["status"] = "failed"
             record["failure"] = {

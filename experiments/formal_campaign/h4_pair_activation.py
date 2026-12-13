@@ -111,7 +111,7 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
 
     require(raw.endswith(b"\n"), "incomplete original Host journal tail")
     roster = {name: {} for name in EPS}
-    first_invoked = {}
+    invoked = {}
     for line in raw.splitlines():
         event = parse_host_event(line)
         require(
@@ -146,12 +146,9 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
             and event["observation_kind"] == "loader_lifecycle"
         ):
             slot = (process["role"], process["ordinal"])
-            first_invoked.setdefault(slot, ep["name"])
-            if slot in roster[ep["name"]]:
-                require(
-                    roster[ep["name"]][slot]["process"] == process,
-                    "original role epoch changed",
-                )
+            require(slot in SLOTS, "unexpected H4 loader slot")
+            require(slot not in roster[ep["name"]], "duplicate H4 loader invocation")
+            invoked.setdefault(slot, []).append(ep["name"])
             roster[ep["name"]][slot] = {
                 "process": process,
                 "kernel": k,
@@ -164,7 +161,7 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
         )
     for slot in SLOTS:
         require(
-            first_invoked[slot] == "ascend_kvcompress",
+            invoked[slot] == ["ascend_kvcompress", "request_lifecycle_profiler"],
             "H4 invocation order must be KVCompress then Profiler",
         )
         require(
@@ -443,6 +440,7 @@ def validate_registered_commands(spec, wrapper_argv=None):
             "exact source-owned wrapper argv required",
         )
     baseline = repo / "experiments/formal_campaign/h3_dynamic_host.py"
+    serve_args = {}
     for arm, argv in spec["host_commands"].items():
         if arm == "ecpa":
             require(
@@ -476,6 +474,7 @@ def validate_registered_commands(spec, wrapper_argv=None):
                 argv[: len(prefix)] == prefix,
                 "baseline must use actual admitted independent Host activation flags",
             )
+        serve_args[arm] = argv[4:] if arm == "ecpa" else argv[len(prefix) :]
         require(
             argv.count("--tensor-parallel-size") == 1
             and argv[argv.index("--tensor-parallel-size") + 1] == "2"
@@ -484,6 +483,12 @@ def validate_registered_commands(spec, wrapper_argv=None):
             == "http://127.0.0.1:" + argv[argv.index("--port") + 1] + "/health",
             "actual TP2 Host/loopback endpoint differs",
         )
+
+    require(
+        set(serve_args) == {"ecpa", "manual-integration", "vanilla-vllm-entry-points"}
+        and all(args == serve_args["ecpa"] for args in serve_args.values()),
+        "three H4 arms must share identical Host serve arguments",
+    )
 
 
 def execute(spec_path, arm, expected_sha256):
@@ -1210,6 +1215,13 @@ def verify_archived_activation(
             == final["final_original_journal"]["original_identity"][k],
             "original journal inode/owner changed",
         )
+    ready_roster = source_owned_roster(
+        ready_raw,
+        ready["native_launch"],
+        host,
+        lambda pid: required[pid],
+        descendant_check=observed_ancestor,
+    )
     roster = source_owned_roster(
         final_raw,
         ready["native_launch"],
@@ -1218,7 +1230,7 @@ def verify_archived_activation(
         descendant_check=observed_ancestor,
     )
     require(
-        roster == ready["actual_roster"] == final["final_live_roster"],
+        roster == ready_roster == ready["actual_roster"] == final["final_live_roster"],
         "archived original two-MOD loader roster differs",
     )
     refs = {p.name: reference(p) for p in root.iterdir() if p.is_file()}

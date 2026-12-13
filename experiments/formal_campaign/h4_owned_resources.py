@@ -1,8 +1,8 @@
 """Source-owned H4 resource sampling over real descendants, including new sessions.
 
 Only /proc and an explicitly registered device read command are observed. No
-process is signalled. CPU/RSS definitions and the original 250 ms sample period
-are unchanged; a different process group never excludes a real descendant.
+process is signalled. The 250 ms wait excludes read time. Actual gaps are
+archived and replayed. A separate session never excludes a descendant.
 """
 
 from __future__ import annotations
@@ -157,6 +157,18 @@ def measured_resources(samples, ticks_per_second, product_root=None):
     }
 
 
+def observed_cadence(samples):
+    """Report measured start-to-start gaps, including initial and terminal reads."""
+    stamps = [s["observed_monotonic_raw_ns"] for s in samples]
+    gaps = [end - start for start, end in zip(stamps[:-1], stamps[1:], strict=True)]
+    return {
+        "clock": "CLOCK_MONOTONIC_RAW",
+        "sample_count": len(samples),
+        "gap_ns": gaps,
+        "max_gap_ns": max(gaps, default=None),
+    }
+
+
 class OwnedTreeResourceSampler:
     def __init__(
         self,
@@ -229,10 +241,13 @@ class OwnedTreeResourceSampler:
         sample["device_observation"] = None
         self.samples.append(sample)
         if self.command:
+            begin = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
             result = subprocess.run(
                 self.command, capture_output=True, text=True, check=False, timeout=5
             )
             sample["device_observation"] = {
+                "start_ns": begin,
+                "end_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW),
                 "argv": self.command,
                 "exit_code": result.returncode,
                 "stdout": result.stdout,
@@ -246,12 +261,6 @@ class OwnedTreeResourceSampler:
                     "device memory read must return nonnegative integer bytes"
                 )
             sample["device_memory_bytes"] = int(text)
-            sample["device_observation"] = {
-                "argv": self.command,
-                "exit_code": result.returncode,
-                "stdout": result.stdout,
-                "stderr": result.stderr,
-            }
 
     def _sample(self):
         while not self.stop_event.wait(self.interval_s):
@@ -284,6 +293,7 @@ class OwnedTreeResourceSampler:
             "measurement_root": self.measurement_root,
             "source": self.source_ref,
             "interval_s": self.interval_s,
+            "observed_cadence": observed_cadence(self.samples),
             "clock_ticks_per_second": self.ticks_per_second,
             "device_command": self.command,
             "samples": self.samples,
@@ -338,6 +348,11 @@ def verify_archive(path, expected_root, resources, mapping_pin=None):
     ]:
         raise ValueError("device memory command differs from frozen mapping")
     samples = value["samples"]
+    if mapping_pin is not None:
+        if value.get("observed_cadence") != observed_cadence(samples):
+            raise ValueError("actual resource cadence differs from raw sample clocks")
+        if value["clock_ticks_per_second"] != os.sysconf("SC_CLK_TCK"):
+            raise ValueError("resource clock ticks differ from replay host")
     if len(samples) < 2:
         raise ValueError("resource archive lacks initial and final observations")
     previous = 0
@@ -372,6 +387,19 @@ def verify_archive(path, expected_root, resources, mapping_pin=None):
 
             original = json.loads(observation["stderr"])
             smi_stdout, _ = decode_observation(original, mapping_pin)
+            if mapping_pin is not None:
+                clocks = (
+                    previous,
+                    observation.get("start_ns"),
+                    original.get("observed_monotonic_raw_ns"),
+                    observation.get("end_ns"),
+                )
+                if (
+                    any(type(v) is not int for v in clocks)
+                    or tuple(sorted(clocks)) != clocks
+                ):
+                    raise ValueError("NPU read outside actual sample window")
+                previous = clocks[-1]
             if (
                 hbm_bytes(smi_stdout, original["physical_devices"])
                 != sample["device_memory_bytes"]

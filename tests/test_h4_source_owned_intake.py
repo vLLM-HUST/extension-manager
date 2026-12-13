@@ -272,7 +272,25 @@ def test_cost_chain_replays_manager_and_parallel_workers(tmp_path, intake, monke
         tmp_path, "cpu/activation/actual-product-launch-timing.json", launch
     )
     bind(root, "actual-launch-intent.json", {"argv": launch["argv"]})
-    bind(root, "spec.json", {"health_url": "fixture"})
+    roles = dict.fromkeys(("manager", "host", "accelerator"), {})
+    bind(
+        root,
+        "spec.json",
+        {"health_url": "fixture", "runtime_wheels": roles, "python": "python"},
+    )
+    closure = dict(
+        schema="ecpa-h3-actual-runtime-source-closure/v1",
+        actual_runtime=dict(
+            python="python",
+            distributions=dict.fromkeys(
+                roles, dict(origin="/a", payload={"/a": "hash"})
+            ),
+        ),
+        sources=dict.fromkeys(roles, {"Python": {"a": "hash"}, "native_ELF": {}}),
+    )
+    cost["runtime_closure"] = bind(
+        tmp_path, "cpu/activation/actual-runtime-source-closure.json", closure
+    )
     cost["health_observation"]["url"] = "fixture"
     raw.update(
         launch_definition={"environment": {"ECPA_H4_MAPPING_SHA256": "a" * 64}},
@@ -335,6 +353,17 @@ def test_cost_chain_replays_manager_and_parallel_workers(tmp_path, intake, monke
     assert intake.verify_start(record, raw, tmp_path)["cost_observation"][
         "qualification_excluded"
     ]
+    broken = json.loads(json.dumps(closure))
+    broken["sources"]["accelerator"]["native_ELF"]["ops.so"] = "changed"
+    with pytest.raises(ValueError, match="installed runtime"):
+        intake.verify_runtime_roles(
+            broken, {"python": "python", "runtime_wheels": roles}
+        )
+    del broken["actual_runtime"]["distributions"]["accelerator"]
+    with pytest.raises(ValueError, match="roles"):
+        intake.verify_runtime_roles(
+            broken, {"python": "python", "runtime_wheels": roles}
+        )
     raw["startup_phases"]["planning"] = cost["common_qualification_phases"]["planning"]
     with pytest.raises(ValueError, match="replay differs"):
         intake.verify_start(record, raw, tmp_path)

@@ -133,6 +133,51 @@ class PairBoundaries(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invocation order"):
             self.roster(b"".join(rows))
 
+    def test_duplicate_or_late_reverse_rejected(self):
+        rows = self.raw.splitlines(keepends=True)
+        for tail in (rows[-1:], rows[-2:], rows[-2:][::-1]):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                self.roster(self.raw + b"".join(tail))
+
+    def test_interleaved_slots_keep_independent_order(self):
+        rows = self.raw.splitlines(keepends=True)
+        self.assertEqual(self.roster(b"".join(rows[::2] + rows[1::2])), self.roster())
+        for i in range(0, len(rows), 2):
+            bad = rows.copy()
+            bad[i], bad[i + 1] = bad[i + 1], bad[i]
+            with self.assertRaisesRegex(ValueError, "invocation order"):
+                self.roster(b"".join(bad))
+
+    def test_arm_argument_drift_rejected(self):
+        repo = BASE.parents[1]
+        args = ["model", "--tensor-parallel-size", "2", "--port", "1234"]
+        commands = {
+            "ecpa": [sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", *args]
+        }
+        for arm, flag in [
+            ("manual-integration", "--manual-hooks"),
+            ("vanilla-vllm-entry-points", "--enable-entrypoints"),
+        ]:
+            commands[arm] = [
+                sys.executable,
+                str(BASE / "h3_dynamic_host.py"),
+                "baseline",
+                "serve",
+                "--disable-ecpa-manager",
+                flag,
+                *args,
+            ]
+        spec = dict(
+            python=sys.executable,
+            manager_repository_root=str(repo),
+            host_commands=commands,
+            health_url="http://127.0.0.1:1234/health",
+        )
+        pair.validate_registered_commands(spec)
+        commands["manual-integration"].append("--enforce-eager")
+        with self.assertRaisesRegex(ValueError, "identical Host"):
+            pair.validate_registered_commands(spec)
+
     def test_one_EP_cannot_fill_both(self):
         raw = (
             b"\n".join(

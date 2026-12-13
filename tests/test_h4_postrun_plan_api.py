@@ -192,3 +192,32 @@ def test_later_original_journal_tamper_still_rejected(archived):
     (root / "activation/final.bin").write_bytes(b"changed original journal\n")
     with pytest.raises(ValueError, match="changed"):
         verify(archived)
+
+
+@pytest.mark.parametrize("mutation", ["duplicate", "partial", "reversed"])
+def test_rehashed_journal_cannot_hide_invalid_calls(archived, mutation):
+    root = archived[0] / "activation"
+    original = (root / "ready.bin").read_bytes().splitlines(keepends=True)
+    for stage, receipt in [
+        ("ready", "activation-ready.json"),
+        ("final", "activation-guard-receipt.json"),
+    ]:
+        rows = original.copy()
+        if mutation == "duplicate" and stage == "final":
+            rows.extend(original[-2:])
+        if mutation == "partial" and stage == "ready":
+            rows.pop()
+        if mutation == "reversed":
+            rows[-2], rows[-1] = rows[-1], rows[-2]
+        journal = root / f"{stage}.bin"
+        journal.write_bytes(b"".join(rows))
+        path = root / receipt
+        document = json.loads(path.read_bytes())
+        ref = document[f"{stage}_original_journal"]
+        ref["byte_exact_snapshot"] = activation.reference(journal)
+        ref["original_sha256"] = activation.sha(journal.read_bytes())
+        path.write_bytes(activation.canonical(document))
+    with pytest.raises(
+        ValueError, match="duplicate|coverage incomplete|invocation order"
+    ):
+        verify(archived)

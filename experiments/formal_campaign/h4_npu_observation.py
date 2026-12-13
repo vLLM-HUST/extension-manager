@@ -47,8 +47,12 @@ def mapped_devices(raw, pin):
     if not lines or " ".join(lines[0]) != "NPU ID Chip ID Chip Logic ID Chip Name":
         raise ValueError("invalid NPU mapping header")
     logical = {}
+    controllers = set()
     for row in lines[1:]:
         if len(row) == 4 and row[0].isdecimal() and row[1:] == ["1", "-", "Mcu"]:
+            if int(row[0]) in controllers:
+                raise ValueError("duplicate MCU mapping")
+            controllers.add(int(row[0]))
             continue
         if (
             len(row) != 5
@@ -61,6 +65,8 @@ def mapped_devices(raw, pin):
         ):
             raise ValueError("invalid or duplicate TP2 NPU mapping")
         logical[row[2]] = int(row[0])
+    if not controllers.issubset(logical.values()):
+        raise ValueError("unassigned MCU mapping")
     if set(logical) != {"0", "1"}:
         raise ValueError("incomplete TP2 NPU mapping")
     return logical["0"], logical["1"]
@@ -82,6 +88,7 @@ def hbm_bytes(raw, devices=V1_DEVICES):
     values = {}
     selected = None
     seen = set()
+    buses = set()
     for line in text.splitlines():
         heading = re.match(r"^\|\s*(\d+)\s+910B2\s*\|", line)
         if heading:
@@ -90,11 +97,16 @@ def hbm_bytes(raw, devices=V1_DEVICES):
                 raise ValueError("unexpected or repeated physical NPU")
             seen.add(selected)
             continue
-        if not re.match(r"^\|\s*\d+\s*\|\s*[0-9A-Fa-f]{4}:", line):
+        chip = re.match(r"^\|\s*(\d+)\s*\|\s*([0-9A-Fa-f]{4}:[^ |]+)\s*\|", line)
+        if not chip:
             continue
+        bus = chip[2].lower()
+        if chip[1] != "0" or bus in buses:
+            raise ValueError("unexpected chip or duplicate NPU bus")
+        buses.add(bus)
         if selected not in devices:
             raise ValueError("unassigned or duplicate NPU HBM row")
-        usage = re.search(r"(\d+)\s*/\s*(\d+)\s*\|\s*$", line)
+        usage = re.search(r"(?<!\S)(\d+)\s*/\s*(\d+)\s*\|\s*$", line)
         if usage is None or selected in values:
             raise ValueError("actual NPU HBM row missing or repeated")
         used, total = map(int, usage.groups())

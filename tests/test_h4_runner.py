@@ -449,7 +449,8 @@ def test_actual_main_still_rejects_unregistered_arm(tmp_path, monkeypatch):
         runner.main()
 
 
-def test_failed_qualification_has_no_product_or_http_timestamp(tmp_path):
+@pytest.mark.parametrize("cleanup", [["true"], ["/absent-h4-fixture"]])
+def test_failed_qualification_has_no_product_or_http_timestamp(tmp_path, cleanup):
     import jsonschema
 
     runner = load_runner()
@@ -459,13 +460,14 @@ def test_failed_qualification_has_no_product_or_http_timestamp(tmp_path):
     definition = launch["arms"][arm]
     definition["environment"]["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
     definition["phase_commands"] = {"planning": [["false"]]}
-    launch["device_cleanup_command"] = ["true"]
+    launch["device_cleanup_command"] = cleanup
     receipt_path = tmp_path / "receipt.json"
     receipt_path.write_text(json.dumps(exact_receipt(runner, campaign, launch)))
     record = runner.execute_start(
         campaign, receipt_path, launch, tmp_path / "runs", 1, arm
     )
     assert record["status"] == "failed" and record["failure"]["phase"] == "planning"
+    assert record["cleanup"]["devices_reclaimed"] == (cleanup == ["true"])
     assert record["metrics"] == {}
     path = tmp_path / "runs" / record["start_id"] / "raw-measurement.json"
     raw = json.loads(path.read_bytes())

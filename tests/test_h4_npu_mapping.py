@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -55,6 +56,8 @@ def test_frozen_arm_and_commands():
         MAPPING.replace(b"2 0 1", b"2 0 0"),
         MAPPING + b"3 0 2 Ascend 910B2\n",
         MAPPING.replace(b"910B2", b"910B3"),
+        MAPPING + b"1 1 - Mcu\n",
+        MAPPING + b"9 1 - Mcu\n",
     ],
 )
 def test_bad_mapping_even_if_frozen(mapping):
@@ -74,6 +77,9 @@ def test_mapping_is_ordered_and_not_a_replacement_constant():
     [
         INFO.split(b"| 2 ")[0],
         INFO + INFO,
+        INFO.replace(b"C2:", b"01:"),
+        INFO.replace(b"3459", b"-3459"),
+        INFO.replace(b"| 0 |", b"| 1 |"),
         INFO.replace(b"| 2 ", b"| 3 "),
         INFO + INFO.splitlines(keepends=True)[1],
     ],
@@ -154,7 +160,16 @@ def test_collect_archive_cleanup_and_forgery(tmp_path, monkeypatch, capsys):
         subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(
-            returncode=0, stdout=output.out, stderr=output.err
+            returncode=0,
+            stdout=output.out,
+            stderr=json.dumps(
+                dict(
+                    mem,
+                    observed_monotonic_raw_ns=time.clock_gettime_ns(
+                        time.CLOCK_MONOTONIC_RAW
+                    ),
+                )
+            ),
         ),
     )
     sampler = owned.OwnedTreeResourceSampler(
@@ -166,6 +181,21 @@ def test_collect_archive_cleanup_and_forgery(tmp_path, monkeypatch, capsys):
     data = owned.verify_archive(sampler.archive, sampler.root, metrics, PIN)
     with pytest.raises(ValueError):
         owned.verify_archive(sampler.archive, sampler.root, metrics, "a" * 64)
+    assert data["observed_cadence"]["sample_count"] >= 2
+    for field in ("observed_cadence", "clock_ticks_per_second"):
+        saved = data[field]
+        data[field] = None
+        sampler.archive.write_text(json.dumps(data))
+        with pytest.raises(ValueError):
+            owned.verify_archive(sampler.archive, sampler.root, metrics, PIN)
+        data[field] = saved
+    obs = data["samples"][0]["device_observation"]
+    saved = obs["end_ns"]
+    obs["end_ns"] = 0
+    sampler.archive.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="sample window"):
+        owned.verify_archive(sampler.archive, sampler.root, metrics, PIN)
+    obs["end_ns"] = saved
     mem["mapping"]["stdout_base64"] = base64.b64encode(
         MAPPING.replace(b"2 0 1", b"3 0 1")
     ).decode()
