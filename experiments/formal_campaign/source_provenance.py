@@ -21,6 +21,7 @@ MANAGER = "vLLM-HUST/extension-manager"
 HOST = "vLLM-HUST/vllm-hust"
 H4_SOURCE_OWNED_FILES = {
     "h4_pair_activation.py",
+    "h4_product_timing.pth",
     "h4_owned_resources.py",
     "h4_source_owned_intake.py",
     "h4_npu_observation.py",

@@ -246,7 +246,12 @@ def install_manual_activation(
                 plugins._fork_reinitializers[name] = function
 
     load_general_plugins.__ecpa_manager_contract__ = marker  # type: ignore[attr-defined]
-    plugins.load_general_plugins = load_general_plugins
+    if os.getenv("ECPA_H4_PRODUCT_TRACE"):
+        from .product_timing import timed_loader
+
+        plugins.load_general_plugins = timed_loader(plugins, load_general_plugins)
+    else:
+        plugins.load_general_plugins = load_general_plugins
 
 
 def install_manual_activation_from_environment() -> None:

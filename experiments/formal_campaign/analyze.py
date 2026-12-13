@@ -923,13 +923,15 @@ def _recompute_h4_metrics(
     )
     total_ms = (raw["ready_ns"] - raw["startup_start_ns"]) / 1_000_000
     if source_owned_cost:
-        if set(phases) != set(order) or any(
-            value is not None for value in phases.values()
+        if set(phases) != set(order):
+            raise ValueError("product phase keys differ")
+        if "entry_release_ns" not in raw and any(
+            v is not None for v in phases.values()
         ):
             raise ValueError("unobserved product phase bins must remain null")
         if total_ms <= 0:
             raise ValueError("actual product startup interval is empty")
-        phase_ms = dict.fromkeys(order)
+        phase_ms = {name: _duration_ms(v) if v else None for name, v in phases.items()}
     else:
         cursor = raw["startup_start_ns"]
         phase_ms = {}
@@ -982,6 +984,14 @@ def _recompute_h4_metrics(
         **(
             {"measurement_scope": "actual-product-Popen-to-health200"}
             if source_owned_cost
+            else {}
+        ),
+        **(
+            {
+                "entry_release_ms": (raw["entry_release_ns"] - raw["startup_start_ns"])
+                / 1e6
+            }
+            if source_owned_cost and "entry_release_ns" in raw
             else {}
         ),
         "startup_phases_ms": phase_ms,
@@ -1470,7 +1480,18 @@ def analyze_h4(
     )
     definition = protocol["h4"]
     for row in indexed.values():
-        if row["status"] == "complete" and row["metrics"].get("measurement_scope"):
+        if (
+            row["status"] == "complete"
+            and row["metrics"].get("measurement_scope")
+            and (
+                "entry_release_ms" not in row["metrics"]
+                or row["metrics"]["startup_phases_ms"]["worker_loading"] is None
+                or (
+                    row["arm"] == "ecpa"
+                    and None in row["metrics"]["startup_phases_ms"].values()
+                )
+            )
+        ):
             missing.append(
                 f"{row['cell_id']}/{row['start_id']}/product-phase-bins-unobserved"
             )

@@ -246,6 +246,32 @@ def test_runner_executes_requests_and_reclaims_fixture_process(tmp_path: Path):
     )
     assert runner.port_closed("127.0.0.1", port)
 
+    # Reuse real fixture HTTP bytes and dispatch times for source-owned metric replay.
+    import jsonschema
+
+    raw = json.loads(
+        (tmp_path / "runs" / record["start_id"] / "raw-measurement.json").read_bytes()
+    )
+    raw["launch_definition"]["environment"]["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
+    begin = raw["startup_start_ns"]
+    raw["entry_release_ns"] = raw["ready_ns"] + 1
+    raw["startup_phases"] = dict.fromkeys((*runner.PHASES, "worker_loading"))
+    raw["startup_phases"]["worker_loading"] = {
+        "start_ns": begin + 10,
+        "end_ns": begin + 30,
+    }
+    jsonschema.Draft7Validator(
+        json.loads((SCRIPT_DIR / "h4-raw-artifact.schema.json").read_bytes())
+    ).validate(raw)
+    metrics = runner._recompute_h4_metrics(record, raw, campaign)
+    assert metrics["startup_phases_ms"]["worker_loading"] == 20 / 1e6
+    assert metrics["startup_phases_ms"]["discovery"] is None
+    assert metrics["entry_release_ms"] > metrics["startup_phases_ms"]["total"]
+    assert metrics["gate_open_ms"] is None
+    jsonschema.Draft7Validator(
+        json.loads((SCRIPT_DIR / "record.schema.json").read_bytes())
+    ).validate(dict(record, metrics=metrics))
+
 
 def test_frozen_environment_unsets_inherited_device_mapping(monkeypatch):
     runner = load_runner()
@@ -421,3 +447,31 @@ def test_actual_main_still_rejects_unregistered_arm(tmp_path, monkeypatch):
         ValueError, match="ecpa launch spec differs from registered command"
     ):
         runner.main()
+
+
+def test_failed_qualification_has_no_product_or_http_timestamp(tmp_path):
+    import jsonschema
+
+    runner = load_runner()
+    campaign = runner.load_h4_campaign(campaign_file(tmp_path))
+    launch = launch_spec()
+    arm = "ecpa"
+    definition = launch["arms"][arm]
+    definition["environment"]["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
+    definition["phase_commands"] = {"planning": [["false"]]}
+    launch["device_cleanup_command"] = ["true"]
+    receipt_path = tmp_path / "receipt.json"
+    receipt_path.write_text(json.dumps(exact_receipt(runner, campaign, launch)))
+    record = runner.execute_start(
+        campaign, receipt_path, launch, tmp_path / "runs", 1, arm
+    )
+    assert record["status"] == "failed" and record["failure"]["phase"] == "planning"
+    assert record["metrics"] == {}
+    path = tmp_path / "runs" / record["start_id"] / "raw-measurement.json"
+    raw = json.loads(path.read_bytes())
+    assert raw["startup_start_ns"] is raw["ready_ns"] is None
+    assert "entry_release_ns" not in raw
+    assert all(v is None for v in raw["startup_phases"].values())
+    jsonschema.Draft7Validator(
+        json.loads((SCRIPT_DIR / "h4-raw-artifact.schema.json").read_bytes())
+    ).validate(raw)

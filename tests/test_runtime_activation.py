@@ -75,9 +75,14 @@ def test_vanilla_uses_stock_entry_point(monkeypatch: pytest.MonkeyPatch) -> None
     assert activation.MANUAL_BOOTSTRAP_FLAG not in os.environ
 
 
+@pytest.mark.parametrize("timed", [False, True])
 def test_manual_patch_invokes_exact_callable_without_selecting_its_entry_point(
     monkeypatch: pytest.MonkeyPatch,
+    timed: bool,
+    tmp_path: Path,
 ) -> None:
+    if timed:
+        monkeypatch.setenv("ECPA_H4_PRODUCT_TRACE", str(tmp_path))
     calls: list[tuple[str, str]] = []
     events: list[tuple[str, str | None]] = []
     plugins = ModuleType("vllm.plugins")
@@ -127,10 +132,17 @@ def test_manual_patch_invokes_exact_callable_without_selecting_its_entry_point(
         ("invoke", activation.ENTRY_POINT_NAME),
         ("manual", "target"),
     ]
+    if timed:
+        plugins.load_general_plugins()  # type: ignore[attr-defined]
+        row = json.loads(next(tmp_path.glob("*.jsonl")).read_bytes())
+        assert row["phase"] == "worker_loading" and row["error"] is None
     assert events == [("resolved", "manager-explicit-callable")]
-    assert plugins._plugin_values[  # type: ignore[attr-defined]
-        (activation.ENTRY_POINT_GROUP, activation.ENTRY_POINT_NAME)
-    ] == activation.ENTRY_POINT_VALUE
+    assert (
+        plugins._plugin_values[  # type: ignore[attr-defined]
+            (activation.ENTRY_POINT_GROUP, activation.ENTRY_POINT_NAME)
+        ]
+        == activation.ENTRY_POINT_VALUE
+    )
 
 
 def test_isolated_sitecustomize_installs_patch_in_spawned_python(
@@ -179,8 +191,12 @@ def test_probe_cli_output_is_canonical(monkeypatch: pytest.MonkeyPatch, capsys) 
     )
     activation.main()
     raw = capsys.readouterr().out
-    assert raw == json.dumps(
-        activation.probe_receipt("entry-points-unmanaged"),
-        sort_keys=True,
-        separators=(",", ":"),
-    ) + "\n"
+    assert (
+        raw
+        == json.dumps(
+            activation.probe_receipt("entry-points-unmanaged"),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )

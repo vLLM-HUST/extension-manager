@@ -530,6 +530,8 @@ def execute_start(
     phase_times: dict[str, dict[str, int] | None] = {}
     cost_path = run_dir / "cost-observation.json"
     health_observation = {}
+    release = None
+    product_phases = None
     process: subprocess.Popen[bytes] | None = None
     sampler: ResourceSampler | None = None
     identity = launcher_identity()
@@ -560,7 +562,7 @@ def execute_start(
                 cursor = now_ns() if commands else begin
                 phase_times[phase] = {"start_ns": begin, "end_ns": cursor}
             worker_start = cursor
-            active_phase = "worker_loading"
+            active_phase = "activation" if source_owned else "worker_loading"
             phase_begin = worker_start
             process = subprocess.Popen(
                 definition["server_command"],
@@ -621,6 +623,19 @@ def execute_start(
                         )
                     time.sleep(0.01)
                 verify_live_activation(run_dir, definition, sampler.root)
+                from experiments.formal_campaign.h4_source_owned_intake import (
+                    replay_product,
+                    trace_files,
+                )
+
+                ready_document = json.loads(activation_ready.read_bytes())
+                directory = activation_ready.parent / "product-trace"
+                refs = {
+                    slot: bind_file(path, output_root) if path.is_file() else None
+                    for slot, (path, _) in trace_files(
+                        directory, ready_document
+                    ).items()
+                }
                 launch_timing_path = (
                     run_dir / "activation" / "actual-product-launch-timing.json"
                 )
@@ -633,13 +648,23 @@ def execute_start(
                     "common_qualification_phases": phase_times,
                     "product_launch": bind_file(launch_timing_path, output_root),
                     "health_observation": health_observation,
-                    "phase_bins": "unobserved",
+                    "phase_bins": "product-trace/v1",
+                    "product_traces": refs,
+                    "activation_ready": bind_file(activation_ready, output_root),
                     "measurement_scope": "actual-product-Popen-to-health200",
                 }
-                cost_path.write_text(json.dumps(cost_document, sort_keys=True) + "\n")
                 startup_start = product_timing["product_popen_before_ns"]
                 ready = health_observation["observed_ns"]
-                phase_times = dict.fromkeys((*PHASES, "worker_loading"))
+                active_phase = "product_timing"
+                product_phases = replay_product(
+                    output_root,
+                    directory,
+                    ready_document,
+                    refs,
+                    startup_start,
+                    ready,
+                    now_ns(),
+                )
             else:
                 ready = now_ns()
                 phase_times["worker_loading"] = {
@@ -649,6 +674,11 @@ def execute_start(
             workload = campaign["workload"] | {
                 "served_model": definition["served_model"]
             }
+            if source_owned:
+                active_phase = "requests"
+                release = now_ns()
+                cost_document["entry_release_ns"] = release
+                cost_path.write_text(json.dumps(cost_document, sort_keys=True) + "\n")
             requests = drive_requests(launch_spec["endpoint_url"], workload)
             if not source_owned:
                 _, peak_rss = process_group_usage(process.pid)
@@ -658,7 +688,7 @@ def execute_start(
                 verify_live_activation(run_dir, definition, sampler.root)
         except Exception as exc:
             failure_time = now_ns()
-            if ready is None:
+            if ready is None and not source_owned:
                 phase_times.setdefault(
                     active_phase,
                     {"start_ns": phase_begin, "end_ns": failure_time},
@@ -684,7 +714,20 @@ def execute_start(
     process_snapshot = run_dir / "process-snapshot.json"
     snapshot_document = {"start_id": start_id, "process_identity": identity}
     if source_owned:
-        phase_times = dict.fromkeys((*PHASES, "worker_loading"))
+        phase_times = product_phases or dict.fromkeys((*PHASES, "worker_loading"))
+        if failure:
+            snapshot_document["failed_product_traces"] = [
+                bind_file(path, output_root)
+                for path in sorted(
+                    (run_dir / "activation/product-trace").glob("*.jsonl")
+                )
+            ]
+            snapshot_document["failed_health_observation"] = health_observation
+            failed_launch = run_dir / "activation/actual-product-launch-timing.json"
+            if failed_launch.is_file():
+                snapshot_document["failed_product_launch"] = bind_file(
+                    failed_launch, output_root
+                )
         snapshot_document["source_owned_pair"] = {
             "cost_observation": bind_file(cost_path, output_root)
             if cost_path.exists()
@@ -745,7 +788,17 @@ def execute_start(
             else None
         )
     cleanup_report.write_text(json.dumps(cleanup_document, sort_keys=True) + "\n")
-    assert ready is not None
+    if source_owned and failure:
+        ready = health_observation.get("observed_ns")
+        product_path = run_dir / "activation/actual-product-launch-timing.json"
+        startup_start = None
+        if product_path.is_file():
+            with contextlib.suppress(KeyError, ValueError, TypeError):
+                startup_start = json.loads(product_path.read_bytes())[
+                    "product_popen_before_ns"
+                ]
+    else:
+        assert ready is not None
     messages, evidence_size = evidence_counts(definition.get("evidence_paths", []))
     child_bindings = {
         "raw_log": bind_file(raw_log, output_root),
@@ -772,6 +825,7 @@ def execute_start(
         "startup_start_ns": startup_start,
         "ready_ns": ready,
         "startup_phases": phase_times,
+        **({"entry_release_ns": release} if release is not None else {}),
         "requests": requests,
         "resources": {
             "cpu_ms": sampled_resources["cpu_ms"],
@@ -843,6 +897,7 @@ def execute_start(
 
                 verify_start(record, raw, output_root)
         except ValueError as exc:
+            record["metrics"] = {}
             record["status"] = "failed"
             record["failure"] = {
                 "phase": "measurement_verification",

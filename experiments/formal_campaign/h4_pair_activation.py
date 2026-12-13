@@ -565,6 +565,18 @@ def execute(spec_path, arm, expected_sha256):
     for k in _EVIDENCE_ENVIRONMENT:
         env.pop(k, None)
     env.pop("ECPA_H4_RUN_DIRECTORY", None)
+    import sysconfig
+
+    bootstrap = Path(sysconfig.get_path("purelib")) / "h4_product_timing.pth"
+    require(
+        bootstrap.is_file()
+        and bootstrap.read_bytes()
+        == Path(__file__).with_name(bootstrap.name).read_bytes(),
+        "frozen H4 loader timing bootstrap missing or changed",
+    )
+    trace = output / "product-trace"
+    trace.mkdir(mode=0o700)
+    env["ECPA_H4_PRODUCT_TRACE"] = str(trace)
     env["TRITON_CACHE_DIR"] = str(output / "triton-cache")
     manager = host = listener = process = None
     epoch = None
@@ -1123,8 +1135,7 @@ def verify_archived_activation(
         canonical(spec["original_h4_lifecycle_scope"]["execution_plan"]) + b"\n"
     )
     require(
-        typed.plugins
-        == tuple(PluginIdentity(**p) for p in spec["plugin_identities"])
+        typed.plugins == tuple(PluginIdentity(**p) for p in spec["plugin_identities"])
         and all(o.event == "invoked" for o in typed.obligations),
         "archived original H4 scope ownership changed",
     )

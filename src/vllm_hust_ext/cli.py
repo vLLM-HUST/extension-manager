@@ -39,6 +39,7 @@ from vllm_hust_ext.process_supervisor import (
     DEFAULT_SHUTDOWN_GRACE_SECONDS,
     supervise,
 )
+from vllm_hust_ext.product_timing import ProductTiming
 from vllm_hust_ext.providers.base import ProviderPlan
 from vllm_hust_ext.providers.vllm import declared_vllm_plugin_names
 from vllm_hust_ext.runtime_evidence import launch_environment
@@ -607,8 +608,19 @@ def _catalog_command(args: argparse.Namespace) -> int:
 
 
 def _run_command(args: argparse.Namespace) -> int:
+    timing = ProductTiming(enabled=not args.dry_run)
+    try:
+        return _run_product(args, timing)
+    except BaseException as exc:
+        timing.finish(exc)
+        raise
+
+
+def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
+    timing.begin("discovery")
     config = load_config()
     bundles = discover_bundles(config.enabled) if config.enabled else ()
+    timing.begin("validation")
     _validate_extension_dependencies(bundles)
     _validate_process_ownership(bundles)
     for bundle in bundles:
@@ -649,6 +661,7 @@ def _run_command(args: argparse.Namespace) -> int:
                 f"refusing to launch unconfigured StateAxis extension "
                 f"{bundle.bundle_id!r}: " + "; ".join(status.evidence)
             )
+    timing.begin("planning")
     command = list(args.command or ["vllm"])
     if command and command[0] == "--":
         command = command[1:]
@@ -661,6 +674,7 @@ def _run_command(args: argparse.Namespace) -> int:
         plan = plan_for(bundle, extension)
         plans.append(plan)
     reject_conflicting_plans(tuple(plans))
+    timing.begin("rendering")
     for plan in plans:
         command = _merge_provider_plan(command, plan)
     activation = _activation_environment(bundles, plans)
@@ -691,6 +705,7 @@ def _run_command(args: argparse.Namespace) -> int:
         )
     environment = os.environ.copy()
     environment.update(activation)
+    timing.begin("evidence_setup")
     phase_socket = getattr(args, "phase_binding_socket", None)
     if getattr(args, "semantic_launch_spec", None) is not None and not bundles:
         raise ValueError("semantic launch requires enabled bundles")
@@ -716,6 +731,7 @@ def _run_command(args: argparse.Namespace) -> int:
         if phase_socket is not None:
             native_binding = publish_native_binding(native_binding, Path(phase_socket))
         environment.update(native_binding)
+    timing.finish()
     shutdown_grace_seconds = getattr(
         args, "shutdown_grace_seconds", DEFAULT_SHUTDOWN_GRACE_SECONDS
     )
