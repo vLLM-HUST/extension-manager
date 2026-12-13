@@ -21,10 +21,11 @@ from urllib.parse import urlparse
 from jsonschema import Draft7Validator
 
 try:
-    from experiments.formal_campaign import source_provenance
+    from experiments.formal_campaign import h4_npu_observation, source_provenance
 except ModuleNotFoundError as error:
     if error.name not in {"experiments", "experiments.formal_campaign"}:
         raise
+    import h4_npu_observation
     import source_provenance
 
 HERE = Path(__file__).resolve().parent
@@ -116,6 +117,8 @@ def validate_launch_spec(launch: dict[str, Any]) -> None:
         raise ValueError("H4 source-owned observation must be matched across all arms")
     if all(source_owned) and not launch.get("npu_memory_command"):
         raise ValueError("source-owned H4 must register its actual device memory read")
+    if all(source_owned):
+        h4_npu_observation.validate_mapping_commands(launch)
     for arm in ARMS:
         definition = launch["arms"][arm]
         served_models.add(definition["served_model"])

@@ -941,6 +941,11 @@ def main() -> int:
             raise ValueError("H4 source-owned helpers lack admitted published source")
         if not launch_spec.get("npu_memory_command"):
             raise ValueError("actual H4 device memory read is unregistered")
+        from experiments.formal_campaign.h4_npu_observation import (
+            validate_mapping_commands,
+        )
+
+        validate_mapping_commands(launch_spec)
     if args.validate_only:
         print(json.dumps({"status": "validated", "starts": 9}, sort_keys=True))
         return 0

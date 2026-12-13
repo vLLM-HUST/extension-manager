@@ -15,7 +15,7 @@ must admit all new helper bytes. The old default runner and H3 protocol retain
 their previous behavior.
 
 `h4_owned_resources.py` samples the real root Popen epoch and all actual
-/proc descendants across process groups and sessions every 0.25 seconds. The
+/proc descendants across process groups and sessions with a 0.25-second wait between samples. The
 same own-plus-reaped-child CPU tick and summed live RSS definitions are used.
 Every ancestry edge is checked twice; a reaping race retries the sample rather
 than counting the old child together with newly credited parent child ticks.
@@ -115,3 +115,17 @@ bootstrap, runner, analyzer, both schemas and source provenance binding.
 Recheck the pinned protocol, campaign, launch, workload, runtime closure,
 Host/plugin versions and role assignment. Regenerate the deployment receipt
 and validate the identical frozen inputs. Keep prior runs separate.
+
+The lifecycle cell binds the SHA-256 of the exact stdout bytes from
+`/usr/local/sbin/npu-smi info -m` in the deployment namespace. Archive
+that output and set ECPA_H4_MAPPING_SHA256 to its lowercase hex digest
+in each registered arm. Append `--mapping-sha256 DIGEST` after the memory
+and cleanup operations. Recheck the mapping against the allocation before
+registration. A change requires review and refreezing. The v2 observations
+retain mapping and inventory bytes for independent replay. The historical
+v1 path does not qualify a new lifecycle deployment.
+
+The sampler waits 0.25 seconds between completed observations. The
+registered device command runs synchronously with a five-second timeout.
+Report the observed sampling gaps, including command latency, when
+interpreting peak resource measurements.

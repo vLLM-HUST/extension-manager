@@ -240,7 +240,12 @@ def test_cost_chain_replays_manager_and_parallel_workers(tmp_path, intake, monke
 
     raw, cost, launch, archive, wrapper, product = cost_fixture()
     record = failed_record(tmp_path, intake)
-    record.update(status="complete", arm="ecpa", start_id="cpu")
+    record.update(
+        status="complete",
+        arm="ecpa",
+        start_id="cpu",
+        cleanup={"devices_reclaimed": False},
+    )
     identity = dict(server_pid=1, server_start_ticks=1, boot_id="fixture")
     record["process_identity"] = identity
     root = tmp_path / "cpu/activation"
@@ -270,7 +275,7 @@ def test_cost_chain_replays_manager_and_parallel_workers(tmp_path, intake, monke
     bind(root, "spec.json", {"health_url": "fixture"})
     cost["health_observation"]["url"] = "fixture"
     raw.update(
-        launch_definition={},
+        launch_definition={"environment": {"ECPA_H4_MAPPING_SHA256": "a" * 64}},
         requests=[{"dispatch_ns": raw["ready_ns"] + 10}],
         resources=dict(cpu_ms=1, peak_host_rss_bytes=1, peak_device_memory_bytes=1),
         entry_release_ns=cost["entry_release_ns"],

@@ -196,6 +196,39 @@ def verify_cost_observation(raw, cost, launch, archive, expected_root, product):
     }
 
 
+def verify_device_cleanup(root, record, pin):
+    """A failed cleanup remains negative. Replay any positive claim from raw SMI."""
+    from experiments.formal_campaign.h4_npu_observation import (
+        decode_observation,
+        reclaimed,
+    )
+
+    if record["cleanup"]["devices_reclaimed"] is not True:
+        return
+    run = root / record["start_id"]
+    report = json.loads(
+        checked(root, record["artifacts"]["cleanup_report"]).read_bytes()
+    )
+    obs = report["device_observation"]
+    if (
+        obs["command"][-3:] != ["cleanup", "--mapping-sha256", pin]
+        or obs["returncode"] != 0
+        or checked(root, obs["stdout"]) != (run / "device-cleanup.stdout").resolve()
+    ):
+        raise ValueError("cleanup command differs from frozen mapping")
+    body = json.loads((run / "device-cleanup.stdout").read_bytes())
+    original = body["original_command"]
+    raw, err = decode_observation(original, pin)
+    if (
+        body["devices_reclaimed"] is not True
+        or not reclaimed(raw, original["physical_devices"])
+        or raw != (run / "terminal-npu-smi.stdout").read_bytes()
+        or err != (run / "terminal-npu-smi.stderr").read_bytes()
+        or original != json.loads((run / "terminal-npu-smi.json").read_bytes())
+    ):
+        raise ValueError("cleanup differs from original NPU observation")
+
+
 def verify_start(record, raw, artifact_root):
     """A failed attempt does not assert absent activation/resource evidence."""
     root = Path(artifact_root).resolve()
@@ -229,6 +262,10 @@ def verify_start(record, raw, artifact_root):
         else:
             paths[name] = checked(root, reference)
     if not complete:
+        if record.get("cleanup", {}).get("devices_reclaimed"):
+            from experiments.formal_campaign.h4_npu_observation import mapping_pin
+
+            verify_device_cleanup(root, record, mapping_pin(raw["launch_definition"]))
         if record.get("metrics"):
             raise ValueError("failed product start cannot claim metrics")
         for ref in snapshot.get("failed_product_traces", []):
@@ -250,7 +287,11 @@ def verify_start(record, raw, artifact_root):
         key: raw["resources"][key]
         for key in ("cpu_ms", "peak_host_rss_bytes", "peak_device_memory_bytes")
     }
-    archive = verify_archive(paths["resources"], expected, values)
+    from experiments.formal_campaign.h4_npu_observation import mapping_pin
+
+    pin = mapping_pin(raw["launch_definition"])
+    verify_device_cleanup(root, record, pin)
+    archive = verify_archive(paths["resources"], expected, values, pin)
     if archive["device_coverage"] != "observed":
         raise ValueError("complete H4 resource study lacks actual device observation")
     from experiments.formal_campaign.h4_pair_activation import (

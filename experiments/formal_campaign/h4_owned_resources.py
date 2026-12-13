@@ -318,7 +318,7 @@ class OwnedTreeResourceSampler:
             raise ValueError("source-owned resource sample coverage incomplete")
 
 
-def verify_archive(path, expected_root, resources):
+def verify_archive(path, expected_root, resources, mapping_pin=None):
     """Recompute original resource metrics from independently bound raw samples."""
     value = json.loads(Path(path).read_bytes())
     if (
@@ -331,6 +331,12 @@ def verify_archive(path, expected_root, resources):
         raise ValueError("resource archive epoch or coverage differs")
     if value["source"]["sha256"] != digest(Path(value["source"]["path"]).read_bytes()):
         raise ValueError("resource sampler source drifted")
+    if mapping_pin is not None and (value["device_command"] or [])[-3:] != [
+        "memory",
+        "--mapping-sha256",
+        mapping_pin,
+    ]:
+        raise ValueError("device memory command differs from frozen mapping")
     samples = value["samples"]
     if len(samples) < 2:
         raise ValueError("resource archive lacks initial and final observations")
@@ -364,8 +370,12 @@ def verify_archive(path, expected_root, resources):
                 hbm_bytes,
             )
 
-            smi_stdout, _ = decode_observation(json.loads(observation["stderr"]))
-            if hbm_bytes(smi_stdout) != sample["device_memory_bytes"]:
+            original = json.loads(observation["stderr"])
+            smi_stdout, _ = decode_observation(original, mapping_pin)
+            if (
+                hbm_bytes(smi_stdout, original["physical_devices"])
+                != sample["device_memory_bytes"]
+            ):
                 raise ValueError("device metric differs from raw actual NPU report")
         if len(members) != len(sample["members"]):
             raise ValueError("resource process duplicate within sample")
