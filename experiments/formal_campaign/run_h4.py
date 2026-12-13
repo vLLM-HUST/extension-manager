@@ -964,8 +964,12 @@ def main() -> int:
         from experiments.formal_campaign.h4_npu_observation import (
             validate_mapping_commands,
         )
+        from experiments.formal_campaign.h4_pair_activation import (
+            validate_launch_bindings,
+        )
 
         validate_mapping_commands(launch_spec)
+        validate_launch_bindings(launch_spec, campaign, source_provenance.subjects)
     if args.validate_only:
         print(json.dumps({"status": "validated", "starts": 9}, sort_keys=True))
         return 0

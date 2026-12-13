@@ -2406,7 +2406,7 @@
   "source_sha256": {
     "experiments/exposure_gate/loopback_traffic.py": "f4b27d057a82c491033498442794520f60667f879a0d7c66ba6026cd6d25cedc",
     "experiments/formal_campaign/h3_registration.py": "bbf2584f5d0c2cccbdd500dae4a2a1bafd0ca0171301950afd087ab46ff5869f",
-    "experiments/formal_campaign/h4_registration.py": "f395f9c136620ba88bbf30043f14bd2256e193664214e26afbead24cb890d4e4",
+    "experiments/formal_campaign/h4_registration.py": "8f05dc61ea14ad334cf83d7333ba1925777b2f44785544be3c7bfdba6fc809f2",
     "experiments/formal_campaign/protocol.json": "710d23ef750a3ee27f6e10a1c1fcabea3b4f12b8187ef04dffcfec16dfb5d6e7",
     "experiments/formal_campaign/source_provenance.py": "60c76fbc9462d34fdc642497e6c31c8f2863edcfece2211108d8a2bb4e0c38e4",
     "experiments/native_attention_candidate/attention_consumer.py": "6f598d7766d1f613e88c5bfe5501a1398bb5f11e80a55aa4b56e335f4da4f4b1",

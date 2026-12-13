@@ -477,6 +477,7 @@ def validate_registered_commands(spec, wrapper_argv=None):
         serve_args[arm] = argv[4:] if arm == "ecpa" else argv[len(prefix) :]
         require(
             argv.count("--tensor-parallel-size") == 1
+            and argv[-1] not in {"--tensor-parallel-size", "--port"}
             and argv[argv.index("--tensor-parallel-size") + 1] == "2"
             and argv.count("--port") == 1
             and spec["health_url"]
@@ -489,6 +490,63 @@ def validate_registered_commands(spec, wrapper_argv=None):
         and all(args == serve_args["ecpa"] for args in serve_args.values()),
         "three H4 arms must share identical Host serve arguments",
     )
+
+
+def validate_launch_bindings(launch, campaign, subjects):
+    """Read the frozen activation bytes before registration or any product start."""
+    flags = [
+        arm["environment"].get("ECPA_H4_SOURCE_OWNED_PAIR") == "1"
+        for arm in launch["arms"].values()
+    ]
+    if not any(flags):
+        return
+    require(all(flags), "mixed H4 activation modes")
+    phases = ("discovery", "validation", "planning", "rendering", "evidence_setup")
+    shared = None
+    for arm, definition in launch["arms"].items():
+        argv = definition["server_command"]
+        require(
+            len(argv) == 8 and argv[-1] == arm,
+            "activation arm differs from scheduled arm",
+        )
+        require(
+            "ECPA_H4_RUN_DIRECTORY" not in definition["environment"],
+            "runner owns the start directory",
+        )
+        require(
+            definition["phase_commands"]
+            == {name: [argv + ["--phase", name]] for name in phases},
+            "qualification phases differ from registered activation",
+        )
+        path = Path(argv[3])
+        require(
+            path.is_absolute() and path.is_file() and path.resolve() == path,
+            "activation config must be a canonical file",
+        )
+        raw = path.read_bytes()
+        require(
+            sha(raw) == argv[5].removeprefix("sha256:"),
+            "activation config digest differs",
+        )
+        require(
+            shared is None or raw == shared, "three arms use different activation bytes"
+        )
+        shared = raw
+        spec = json.loads(raw)
+        validate_registered_commands(spec, argv)
+        require(
+            spec["schema"] == SCHEMA
+            and spec["scope"]
+            == campaign["cell_id"]
+            == "compatible-resource-pair.lifecycle-only"
+            and spec["enabled_bundles"] == list(IDS)
+            and spec["health_url"] == launch["health_url"],
+            "activation scope, bundles or health URL differ",
+        )
+        require(
+            subjects(spec["fixed_identity"]) == subjects(campaign["fixed_identity"]),
+            "activation source commits differ from campaign",
+        )
 
 
 def execute(spec_path, arm, expected_sha256):
