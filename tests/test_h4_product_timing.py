@@ -88,6 +88,12 @@ def test_actual_cli_and_spawn_loader(tmp_path, monkeypatch):
     }
     phases = intake.replay_product(tmp_path, tmp_path, ready, refs, begin, now(), now())
     assert all(phases.values())
+    # An incomplete worker trace must not mask a late Manager phase.
+    (tmp_path / refs["worker/1"]["path"]).unlink()
+    refs["worker/1"] = None
+    health = rows[-1]["end_ns"] - 1
+    with pytest.raises(ValueError, match="invalid product phase"):
+        intake.replay_product(tmp_path, tmp_path, ready, refs, begin, health, now())
 
 
 def test_cli_failure(tmp_path, monkeypatch):

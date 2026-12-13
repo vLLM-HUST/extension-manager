@@ -102,6 +102,7 @@ def replay_product(root, directory, ready, refs, begin, health, release):
                 or type(start) is not int
                 or type(end) is not int
                 or not cursor <= start < end <= release
+                or (slot == "manager" and end > health)
                 or type(row["duration_ns"]) is not int
                 or row["duration_ns"] != end - start
             ):
