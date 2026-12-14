@@ -546,7 +546,13 @@ def _extension_command(args: argparse.Namespace) -> int:
         _validate_extension_dependencies(discover_bundles(selected_ids))
         extension = config.extension(args.bundle_id)
         if args.action in {"status", "check"}:
-            print(json.dumps(status_for(bundle, extension).as_dict(), indent=2))
+            binding = (
+                config.capability_declaration
+                if bundle.manifest.host.provider == "vllm"
+                else None
+            )
+            with launch_capabilities(binding):
+                print(json.dumps(status_for(bundle, extension).as_dict(), indent=2))
             return 0
         plan = plan_for(bundle, extension)
         if args.action == "plan":
@@ -666,12 +672,16 @@ def _validate_run_bundles(
 def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
     timing.begin("discovery")
     config = load_config()
-    with launch_entry_points(
-        enabled=bool(config.enabled) and DECLARATION in os.environ
-    ):
+    dynamic = getattr(args, "dynamic_capabilities", False)
+    with launch_entry_points(enabled=bool(config.enabled) and not dynamic):
         bundles = discover_bundles(config.enabled) if config.enabled else ()
         timing.begin("validation")
-        with launch_capabilities():
+        uses_vllm = any(bundle.manifest.host.provider == "vllm" for bundle in bundles)
+        with launch_capabilities(
+            config.capability_declaration if uses_vllm else None,
+            required=uses_vllm,
+            dynamic=dynamic,
+        ):
             _validate_run_bundles(bundles, config)
         timing.begin("planning")
         command = list(args.command or ["vllm"])
@@ -1022,6 +1032,11 @@ def build_parser() -> argparse.ArgumentParser:
         "run", help="launch and supervise a host command with enabled extensions"
     )
     run_parser.add_argument("--dry-run", action="store_true")
+    run_parser.add_argument(
+        "--dynamic-capabilities",
+        action="store_true",
+        help="probe an unbound vLLM Host with the live capability getter",
+    )
     run_parser.add_argument(
         "--semantic-launch-spec",
         help="private frozen semantic Plan and actual installed bundle binding",

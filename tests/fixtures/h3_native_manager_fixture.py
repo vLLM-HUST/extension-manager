@@ -46,6 +46,7 @@ raise SystemExit(
     cli.main(
         [
             "run",
+            "--dynamic-capabilities",  # CPU stub has no installed Host wheel.
             "--phase-binding-socket",
             sys.argv[1],
             "--shutdown-grace-seconds",

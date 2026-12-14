@@ -1,9 +1,10 @@
-# Opt-in Host capability declarations
+# Default vLLM Host capability declarations
 
-This experiment lets Manager check a previously verified Host registry without
-importing vLLM in the Manager process. Leave both environment variables unset
-to use the existing dynamic probe. The Host still starts in its own process.
-The startup deadline, compatibility checks and campaign protocol are unchanged.
+Manager `run` and `run --dry-run` require a pinned Host declaration by default
+when a vLLM bundle is enabled. Manager checks the previously verified registry
+without importing vLLM. The Host still starts in its own process. The startup
+deadline, compatibility checks and campaign protocol are unchanged. Runs with
+no enabled vLLM bundle need no binding.
 
 ## Build and bind
 
@@ -25,15 +26,39 @@ python -m vllm_hust_ext.capability_build build registry.json \
 python -m vllm_hust_ext.capability_build bind bound.json \
   --host-wheel "$WHEEL" --wheel-sha256 "$WHEEL_SHA" --host-revision "$REV" \
   --artifact registry.json --artifact-sha256 "$REGISTRY_SHA"
-ECPA_EXPERIMENT_CAPABILITY_FILE="$(realpath bound.json)" \
-ECPA_EXPERIMENT_CAPABILITY_SHA256="$BOUND_SHA" \
-  vllm-hust-ext run -- python -m vllm.entrypoints.cli.main serve "$MODEL"
 ```
 
-Manager checks the bound declaration and installed files on each launch.
-Only the current launch shares entry point enumeration and the validated
-snapshot. Both experiment variables are removed before starting the Host.
-An invalid declaration stops the launch. To revert, unset both variables.
+Include this top-level member in the trusted Manager configuration selected
+by `VLLM_HUST_EXT_CONFIG` or the normal user config path. Keep the existing
+extensions. Replace both placeholders from your verified deployment manifest.
+
+```json
+{
+  "capability_declaration": {
+    "path": "/absolute/canonical/path/to/bound.json",
+    "sha256": "<independently verified lowercase 64-digit bound digest>"
+  }
+}
+```
+
+Protect the config and its selection separately from the declaration. H4
+must pin the updated Manager config in the activation spec. Keep declaration
+variables out of the shared three-arm environment when using this config.
+Launch normally with `vllm-hust-ext run -- vllm serve MODEL`. Each launch
+rechecks the declaration and installation, then shares one validated snapshot
+across bundle checks. A missing, stale or invalid binding stops the launch.
+
+Existing trusted launchers can still supply both
+`ECPA_EXPERIMENT_CAPABILITY_FILE` and `ECPA_EXPERIMENT_CAPABILITY_SHA256`.
+If both sources are present they must match exactly. Manager strips these two
+variables before launching its child. Standalone status and check use the
+binding when configured and otherwise retain the live probe.
+
+For a Host without a declaration, use an unbound configuration, unset both
+variables and explicitly run
+`vllm-hust-ext run --dynamic-capabilities -- vllm serve MODEL`. This mode
+conflicts with any supplied binding. Never use it to bypass a failed check
+in a frozen deployment.
 
 ## Trust and verification
 
@@ -53,7 +78,7 @@ PYTHONPATH="$PWD/src:$PWD" python -m pytest -q \
 ```
 
 Before deployment compare the declared snapshot with the real getter on the
-same installation. Verify both enabled and default launches, including missing
+same installation. Verify both default and explicit dynamic launches, including missing
 and changed inputs. Account for build and bind separately from Manager phases,
 worker loading and time to HTTP readiness. This experiment grants no campaign
 admission.

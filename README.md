@@ -187,6 +187,12 @@ vllm-hust-ext extension enable org.vllm-hust.bidkv
 vllm-hust-ext run -- vllm serve MODEL
 ```
 
+For enabled vLLM bundles, configure a trusted
+[Host capability declaration](experiments/formal_campaign/H4_CAPABILITY_DECLARATION.md)
+before running this example. Launch and dry-run now use the pinned declaration
+by default. For an unbound Host, explicitly select the live probe with
+`vllm-hust-ext run --dynamic-capabilities -- vllm serve MODEL`.
+
 `run` owns the process tree it launches. On POSIX it places the serving command
 in a separate session, forwards `SIGTERM`, `SIGINT`, and `SIGHUP` to the whole
 launch group, waits up to ten seconds, then escalates to `SIGKILL`. It also

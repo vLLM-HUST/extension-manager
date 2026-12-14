@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .capabilities import DECLARATION, PIN, HostCapabilities, _snapshot
+from .config import CapabilityDeclaration
 
 SCHEMA = "h4-experimental-host-capabilities/v1"
 REGISTRY = "vllm.plugins.extension_capabilities"
@@ -227,9 +228,17 @@ def generate(wheel: Path, digest: str, revision: str) -> bytes:
     )
 
 
-def load_declaration() -> HostCapabilities:
-    path = Path(os.getenv(DECLARATION, ""))
+def load_declaration(binding: CapabilityDeclaration | None = None) -> HostCapabilities:
+    filename = os.getenv(DECLARATION, "")
     pin = os.getenv(PIN, "")
+    if binding is not None:
+        if DECLARATION in os.environ or PIN in os.environ:
+            _require(
+                (filename, pin) == (binding.path, binding.sha256),
+                "environment conflicts with Manager capability_declaration",
+            )
+        filename, pin = binding.path, binding.sha256
+    path = Path(filename)
     _require(
         path.is_absolute()
         and path.is_file()

@@ -1,6 +1,10 @@
+import json
 from pathlib import Path
 
+import pytest
+
 from vllm_hust_ext.config import (
+    CapabilityDeclaration,
     ExtensionConfig,
     UserConfig,
     load_config,
@@ -46,3 +50,50 @@ def test_without_extension_removes_stored_intent() -> None:
 
     assert forgotten.extensions == {}
     assert config.extension("org.vllm-hust.bidkv").enabled is True
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_declaration_survives_migration_and_extension_edits(tmp_path, schema):
+    path = tmp_path / "config.json"
+    name = str(tmp_path / "bound.json")
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": schema,
+                "capability_declaration": {"path": name, "sha256": "a" * 64},
+            }
+        )
+    )
+    config = load_config(path).with_extension("test", ExtensionConfig(True))
+    assert config.capability_declaration == CapabilityDeclaration(name, "a" * 64)
+    save_config(config.without_extension("test"), path)
+    assert load_config(path) == UserConfig({}, config.capability_declaration)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        None,
+        {"path": "relative"},
+        {"sha256": "A" * 64},
+        {"sha256": 3},
+        {"sha256": ""},
+        {"other": "value"},
+        {"path": False},
+    ],
+)
+def test_invalid_declaration_config_rejected(tmp_path, update):
+    path = tmp_path / "config.json"
+    binding = {"path": str(tmp_path / "x"), "sha256": "a" * 64}
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "capability_declaration": (binding | update)
+                if update is not None
+                else None,
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="capability_declaration"):
+        load_config(path)
