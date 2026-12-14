@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib.metadata import EntryPoint, entry_points
 from typing import cast
 
+from vllm_hust_ext.discovery import current_entry_points
 from vllm_hust_ext.providers.base import HostProvider
 from vllm_hust_ext.providers.mooncake import MooncakeProvider
 from vllm_hust_ext.providers.production_stack import ProductionStackProvider
@@ -55,11 +56,13 @@ def provider_for(name: str, *, include_external: bool = True) -> HostProvider:
         except KeyError as error:
             raise ValueError(f"unknown host provider: {name}") from error
 
-    matches = tuple(
-        entry_point
-        for entry_point in entry_points(group=ENTRY_POINT_GROUP)
-        if entry_point.name == name
+    snapshot = current_entry_points()
+    candidates = (
+        entry_points(group=ENTRY_POINT_GROUP)
+        if snapshot is None
+        else (entry for entry in snapshot if entry.group == ENTRY_POINT_GROUP)
     )
+    matches = tuple(entry for entry in candidates if entry.name == name)
     if name in builtins:
         if matches:
             raise ValueError(f"duplicate host provider: {name}")

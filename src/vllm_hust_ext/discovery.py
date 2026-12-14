@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path, PurePosixPath
@@ -52,6 +54,46 @@ def _flatten_entry_points(value: object) -> tuple[EntryPoint, ...]:
     if callable(values):
         return tuple(entry_point for group in values() for entry_point in group)
     return tuple(value)  # type: ignore[arg-type]
+
+
+_launch_entries: ContextVar[tuple[EntryPoint, ...] | None] = ContextVar(
+    "launch_entries", default=None
+)
+
+
+@contextmanager
+def launch_entry_points(*, enabled: bool) -> Iterator[None]:
+    """One coherent installed metadata snapshot for this launch only."""
+    token = _launch_entries.set(
+        _flatten_entry_points(entry_points()) if enabled else None
+    )
+    try:
+        yield
+    finally:
+        _launch_entries.reset(token)
+
+
+def current_entry_points() -> tuple[EntryPoint, ...] | None:
+    return _launch_entries.get()
+
+
+def _index_by_distribution(
+    entries: Sequence[EntryPoint],
+) -> dict[str, list[EntryPoint]]:
+    # Distinct distributions can publish the same name. Preserve ordering
+    # and every registration, including collisions. Never cache across runs.
+    names: dict[int, str] = {}
+    index: dict[str, list[EntryPoint]] = {}
+    for item in entries:
+        dist = item.dist
+        if dist is None:
+            continue
+        key = id(dist)
+        if key not in names:
+            names[key] = dist.metadata["Name"]
+        if item.group != ENTRY_POINT_GROUP:
+            index.setdefault(names[key], []).append(item)
+    return index
 
 
 def _manifest_path(entry_point: EntryPoint) -> Path:
@@ -173,6 +215,10 @@ def discover_bundles(
     registrations: Sequence[EntryPoint] | None = None,
     all_entry_points: Sequence[EntryPoint] | None = None,
 ) -> tuple[InstalledBundle, ...]:
+    snapshot = current_entry_points()
+    if snapshot is not None and registrations is None and all_entry_points is None:
+        registrations = tuple(e for e in snapshot if e.group == ENTRY_POINT_GROUP)
+        all_entry_points = snapshot
     wanted = None if selected is None else tuple(selected)
     wanted_set = None if wanted is None else frozenset(wanted)
     discovered = (
@@ -223,6 +269,11 @@ def discover_bundles(
         if all_entry_points is None
         else tuple(all_entry_points)
     )
+    by_distribution = (
+        _index_by_distribution(every_entry_point)
+        if snapshot is not None and candidates
+        else None
+    )
     loaded: dict[str, InstalledBundle] = {}
     for bundle_id, items in candidates.items():
         registration = items[0]
@@ -243,13 +294,16 @@ def discover_bundles(
             raise DiscoveryError(
                 f"registration {bundle_id!r} does not match {manifest.bundle_id!r}"
             )
-        related = tuple(
-            entry_point
-            for entry_point in every_entry_point
-            if entry_point.dist is not None
-            and entry_point.dist.metadata["Name"] == name
-            and entry_point.group != ENTRY_POINT_GROUP
-        )
+        if by_distribution is None:
+            related = tuple(
+                entry_point
+                for entry_point in every_entry_point
+                if entry_point.dist is not None
+                and entry_point.dist.metadata["Name"] == name
+                and entry_point.group != ENTRY_POINT_GROUP
+            )
+        else:
+            related = tuple(by_distribution.get(name, ()))
         declared = {
             (entry_point.group, entry_point.name)
             for entry_point in manifest.activation.entry_points

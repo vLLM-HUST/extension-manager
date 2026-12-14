@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import import_module
 
 from packaging.version import InvalidVersion, Version
 
+DECLARATION = "ECPA_EXPERIMENT_CAPABILITY_FILE"
+PIN = "ECPA_EXPERIMENT_CAPABILITY_SHA256"
 CAPABILITY_SCHEMA = "vllm.extension-capabilities/v1"
 
 
@@ -86,9 +91,39 @@ def _snapshot(value: object) -> HostCapabilities:
     )
 
 
+_validated: ContextVar[HostCapabilities | None] = ContextVar(
+    "validated_experimental_capabilities", default=None
+)
+
+
+@contextmanager
+def launch_capabilities() -> Iterator[None]:
+    """Check the pinned installation once per synchronous run validation."""
+    if DECLARATION not in os.environ and PIN not in os.environ:
+        yield
+        return
+    from .capability_declaration import load_declaration
+
+    token = _validated.set(load_declaration())
+    try:
+        yield
+    finally:
+        _validated.reset(token)
+
+
 def detect_vllm_capabilities() -> HostCapabilities:
     """Prefer the host registry; use narrow legacy probes only when absent."""
 
+    if DECLARATION in os.environ or PIN in os.environ:
+        from .capability_declaration import load_declaration
+
+        value = _validated.get() or load_declaration()
+        return HostCapabilities(
+            value.host_api_version,
+            dict(value.protocol_versions),
+            value.source,
+            value.evidence,
+        )
     try:
         module = import_module("vllm.plugins.extension_capabilities")
     except ModuleNotFoundError as error:

@@ -15,8 +15,9 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from vllm_hust_ext import __version__
+from vllm_hust_ext.capabilities import DECLARATION, PIN, launch_capabilities
 from vllm_hust_ext.catalog import load_catalog
-from vllm_hust_ext.config import ExtensionConfig, load_config, save_config
+from vllm_hust_ext.config import ExtensionConfig, UserConfig, load_config, save_config
 from vllm_hust_ext.core import (
     LifecycleState,
     plan_dict,
@@ -29,6 +30,7 @@ from vllm_hust_ext.discovery import (
     InstalledBundle,
     discover_bundle_inventory,
     discover_bundles,
+    launch_entry_points,
 )
 from vllm_hust_ext.manager_controller import (
     activation_probe_receipt,
@@ -616,11 +618,9 @@ def _run_command(args: argparse.Namespace) -> int:
         raise
 
 
-def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
-    timing.begin("discovery")
-    config = load_config()
-    bundles = discover_bundles(config.enabled) if config.enabled else ()
-    timing.begin("validation")
+def _validate_run_bundles(
+    bundles: tuple[InstalledBundle, ...], config: UserConfig
+) -> None:
     _validate_extension_dependencies(bundles)
     _validate_process_ownership(bundles)
     for bundle in bundles:
@@ -661,19 +661,31 @@ def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
                 f"refusing to launch unconfigured StateAxis extension "
                 f"{bundle.bundle_id!r}: " + "; ".join(status.evidence)
             )
-    timing.begin("planning")
-    command = list(args.command or ["vllm"])
-    if command and command[0] == "--":
-        command = command[1:]
-    if not command:
-        raise ValueError("run requires a command after --")
-    command = _merge_command_config(command, _activation_config(bundles))
-    plans = []
-    for bundle in bundles:
-        extension = config.extension(bundle.bundle_id)
-        plan = plan_for(bundle, extension)
-        plans.append(plan)
-    reject_conflicting_plans(tuple(plans))
+
+
+def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
+    timing.begin("discovery")
+    config = load_config()
+    with launch_entry_points(
+        enabled=bool(config.enabled) and DECLARATION in os.environ
+    ):
+        bundles = discover_bundles(config.enabled) if config.enabled else ()
+        timing.begin("validation")
+        with launch_capabilities():
+            _validate_run_bundles(bundles, config)
+        timing.begin("planning")
+        command = list(args.command or ["vllm"])
+        if command and command[0] == "--":
+            command = command[1:]
+        if not command:
+            raise ValueError("run requires a command after --")
+        command = _merge_command_config(command, _activation_config(bundles))
+        plans = []
+        for bundle in bundles:
+            extension = config.extension(bundle.bundle_id)
+            plan = plan_for(bundle, extension)
+            plans.append(plan)
+        reject_conflicting_plans(tuple(plans))
     timing.begin("rendering")
     for plan in plans:
         command = _merge_provider_plan(command, plan)
@@ -705,6 +717,8 @@ def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
         )
     environment = os.environ.copy()
     environment.update(activation)
+    environment.pop(DECLARATION, None)
+    environment.pop(PIN, None)
     timing.begin("evidence_setup")
     phase_socket = getattr(args, "phase_binding_socket", None)
     if getattr(args, "semantic_launch_spec", None) is not None and not bundles:
