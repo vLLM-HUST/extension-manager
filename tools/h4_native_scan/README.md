@@ -150,3 +150,15 @@ python -m mypy
 
 Linux integration tests require GCC and libcrypto.so.3. A skip on a host
 without these prerequisites does not qualify a native build.
+
+### CPython 3.10 only
+
+For the compileall step above, CPython 3.10 serializes frozen sets in hash-dependent
+order. In a clean trusted directory, use the following command with absolute paths.
+The verifier fixes the same seed, removes the current directory from the child
+import path and compares the entire cache file. Keep the verifier itself isolated
+with -I -S -B. The measured CPython 3.12 build is unchanged.
+
+```sh
+env -i PYTHONHASHSEED=0 "$PY" -S -B -m compileall -q -f --invalidation-mode checked-hash "$SITE"
+```

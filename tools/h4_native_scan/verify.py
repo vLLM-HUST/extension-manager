@@ -87,14 +87,25 @@ def check_caches(root, files):
             dest = Path(tmp) / src.relative_to(root)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(regular(src))
+        # CPython 3.10 marshals frozensets in hash-dependent order. -I
+        # ignores PYTHONHASHSEED. Use a clean environment and remove cwd
+        # before importing compileall on that interpreter only.
+        legacy = sys.version_info[:2] == (3, 10)
+        command = (
+            [
+                "-S",
+                "-B",
+                "-c",
+                "import sys; del sys.path[0]; import compileall; "
+                "sys.exit(not compileall.main())",
+            ]
+            if legacy
+            else ["-I", "-S", "-B", "-m", "compileall"]
+        )
         subprocess.run(
             [
                 sys.executable,
-                "-I",
-                "-S",
-                "-B",
-                "-m",
-                "compileall",
+                *command,
                 "-q",
                 "--invalidation-mode",
                 "checked-hash",
@@ -104,6 +115,7 @@ def check_caches(root, files):
                 str(root),
                 tmp,
             ],
+            env={"PYTHONHASHSEED": "0"} if legacy else None,
             check=True,
             timeout=120,
         )

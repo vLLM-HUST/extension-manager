@@ -106,9 +106,17 @@ def test_r4p_build_and_independent_verification(tmp_path):
     wheel_for(stage, wheel)
     with zipfile.ZipFile(wheel) as archive:
         archive.extractall(site)
-    call(
-        "-m", "compileall", "--invalidation-mode", "checked-hash", "-q", site
-    ).check_returncode()
+    args = ["--invalidation-mode", "checked-hash", "-q", site]
+    if sys.version_info[:2] == (3, 10):
+        subprocess.run(
+            [sys.executable, "-S", "-B", "-m", "compileall", *args],
+            cwd=tmp_path,
+            env={"PYTHONHASHSEED": "0"},
+            check=True,
+            timeout=120,
+        )
+    else:
+        call("-m", "compileall", *args).check_returncode()
     proposal = tmp_path / "proposal"
     cmd = [
         TOOLS / "verify.py",
