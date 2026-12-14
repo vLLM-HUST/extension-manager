@@ -9,7 +9,13 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from importlib.metadata import EntryPoint, entry_points
+from importlib.metadata import (
+    Distribution,
+    EntryPoint,
+    PackagePath,
+    PathDistribution,
+    entry_points,
+)
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
 
@@ -77,6 +83,23 @@ def current_entry_points() -> tuple[EntryPoint, ...] | None:
     return _launch_entries.get()
 
 
+# Only take the first Name header when it is an ordinary, unfolded ASCII
+# field in standard wheel metadata. Do not infer identity from the directory
+# name: unrelated distributions can share a name or register collisions.
+_WHEEL_NAME = re.compile(
+    r"\A(?:Metadata-Version: [0-9]+\.[0-9]+\r?\n)?"
+    r"Name: ([A-Za-z0-9._-]+)\r?\n(?![ \t])"
+)
+
+
+def _distribution_name(dist: Distribution) -> str:
+    if type(dist) is PathDistribution:
+        raw = dist.read_text("METADATA")
+        if raw and (match := _WHEEL_NAME.match(raw)):
+            return match[1]
+    return dist.metadata["Name"]
+
+
 def _index_by_distribution(
     entries: Sequence[EntryPoint],
 ) -> dict[str, list[EntryPoint]]:
@@ -90,13 +113,16 @@ def _index_by_distribution(
             continue
         key = id(dist)
         if key not in names:
-            names[key] = dist.metadata["Name"]
+            names[key] = _distribution_name(dist)
         if item.group != ENTRY_POINT_GROUP:
             index.setdefault(names[key], []).append(item)
     return index
 
 
-def _manifest_path(entry_point: EntryPoint) -> Path:
+def _manifest_path(
+    entry_point: EntryPoint,
+    snapshot: Sequence[PackagePath] | None = None,
+) -> Path:
     if not _MODULE_PATH.fullmatch(entry_point.value):
         raise DiscoveryError(
             f"{entry_point.name!r} must register a static module directory"
@@ -108,11 +134,12 @@ def _manifest_path(entry_point: EntryPoint) -> Path:
         PurePosixPath(*entry_point.value.split("."), filename)
         for filename in MANIFEST_FILENAMES
     )
-    files = distribution.files or ()
+    files = snapshot if snapshot is not None else distribution.files or ()
     matches = [
         Path(str(distribution.locate_file(file)))
         for file in files
-        if PurePosixPath(str(file)) in relative
+        if (file if isinstance(file, PurePosixPath) else PurePosixPath(str(file)))
+        in relative
     ]
     if not matches:
         direct_url_text = distribution.read_text("direct_url.json")
@@ -157,7 +184,10 @@ def _is_editable(entry_point: EntryPoint) -> bool:
     return direct_url.get("dir_info", {}).get("editable") is True
 
 
-def _entry_point_target_is_packaged(entry_point: EntryPoint) -> bool:
+def _entry_point_target_is_packaged(
+    entry_point: EntryPoint,
+    snapshot: Sequence[PackagePath] | None = None,
+) -> bool:
     """Check entry-point module ownership without importing third-party code."""
 
     distribution = entry_point.dist
@@ -168,19 +198,24 @@ def _entry_point_target_is_packaged(entry_point: EntryPoint) -> bool:
         return False
     module_path = PurePosixPath(*module.split("."))
 
-    def matches(path: PurePosixPath) -> bool:
-        if path == module_path.with_suffix(".py"):
+    source = module_path.with_suffix(".py")
+    init = module_path / "__init__.py"
+    prefix = module_path.name + "."
+    files = snapshot if snapshot is not None else distribution.files or ()
+    for item in files:
+        member = item if isinstance(item, PurePosixPath) else PurePosixPath(str(item))
+        if member not in (source, init) and not (
+            member.name.startswith(prefix)
+            and member.suffix.lower() in {".pyd", ".so"}
+            and member.parent == module_path.parent
+        ):
+            continue
+        if snapshot is None:
             return True
-        if path == module_path / "__init__.py":
+        # Re-stat candidates even when the inventory itself was reusable.
+        exists = getattr(item.locate(), "exists", None)
+        if callable(exists) and exists():
             return True
-        return (
-            path.parent == module_path.parent
-            and path.name.startswith(f"{module_path.name}.")
-            and path.suffix.lower() in {".pyd", ".so"}
-        )
-
-    if any(matches(PurePosixPath(str(path))) for path in distribution.files or ()):
-        return True
     direct_url_text = distribution.read_text("direct_url.json")
     if not direct_url_text:
         return False
@@ -283,8 +318,20 @@ def discover_bundles(
         name = distribution.metadata["Name"]
         if not isinstance(name, str) or not name:
             raise DiscoveryError(f"{bundle_id!r} has no distribution name")
+        # Reuse the standard wheel inventory for this registration only.
+        # Preserve editable/custom finders and distinct same-name distributions.
+        inventory = None
+        record = None
+        if snapshot is not None and type(distribution) is PathDistribution:
+            record = distribution.read_text("RECORD")
+            if record:
+                inventory = distribution.files
         try:
-            manifest_path = _manifest_path(registration)
+            manifest_path = (
+                _manifest_path(registration)
+                if inventory is None
+                else _manifest_path(registration, inventory)
+            )
             manifest = load_manifest(manifest_path)
         except ManifestError as error:
             raise DiscoveryError(
@@ -319,11 +366,16 @@ def discover_bundles(
                 f"{bundle_id!r} declares uninstalled activation entry points: "
                 f"{rendered}"
             )
+        if inventory is not None and distribution.read_text("RECORD") != record:
+            raise DiscoveryError("wheel RECORD changed during discovery")
         dangling_entry_points = [
             entry_point
             for entry_point in related
             if (entry_point.group, entry_point.name) in declared
-            and not _entry_point_target_is_packaged(entry_point)
+            and not _entry_point_target_is_packaged(
+                entry_point,
+                inventory if entry_point.dist is distribution else None,
+            )
         ]
         if dangling_entry_points:
             rendered = [

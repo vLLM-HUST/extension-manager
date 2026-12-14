@@ -16,7 +16,6 @@ from packaging.version import Version
 
 from vllm_hust_ext import __version__
 from vllm_hust_ext.capabilities import DECLARATION, PIN, launch_capabilities
-from vllm_hust_ext.catalog import load_catalog
 from vllm_hust_ext.config import ExtensionConfig, UserConfig, load_config, save_config
 from vllm_hust_ext.core import (
     LifecycleState,
@@ -31,10 +30,6 @@ from vllm_hust_ext.discovery import (
     discover_bundle_inventory,
     discover_bundles,
     launch_entry_points,
-)
-from vllm_hust_ext.manager_controller import (
-    activation_probe_receipt,
-    launch_managed,
 )
 from vllm_hust_ext.manifest import activation_blocker
 from vllm_hust_ext.process_supervisor import (
@@ -578,6 +573,8 @@ def _extension_command(args: argparse.Namespace) -> int:
 
 
 def _catalog_command(args: argparse.Namespace) -> int:
+    from vllm_hust_ext.catalog import load_catalog
+
     catalog = load_catalog(Path(args.file))
     if args.action == "validate":
         print(
@@ -786,6 +783,11 @@ def _run_product(args: argparse.Namespace, timing: ProductTiming) -> int:
 
 
 def _formal_run_command(args: argparse.Namespace) -> int:
+    from vllm_hust_ext.manager_controller import (
+        activation_probe_receipt,
+        launch_managed,
+    )
+
     if args.ecpa_formal_activation_probe:
         print(activation_probe_receipt().decode(), end="")
         return 0

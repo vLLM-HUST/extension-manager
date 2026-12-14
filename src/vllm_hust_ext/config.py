@@ -10,8 +10,6 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from platformdirs import user_config_path
-
 
 @dataclass(frozen=True, slots=True)
 class ExtensionConfig:
@@ -71,11 +69,11 @@ class UserConfig:
 
 def config_path() -> Path:
     override = os.environ.get("VLLM_HUST_EXT_CONFIG")
-    return (
-        Path(override)
-        if override
-        else user_config_path("vllm-hust-ext") / "config.json"
-    )
+    if override:
+        return Path(override)
+    from platformdirs import user_config_path
+
+    return user_config_path("vllm-hust-ext") / "config.json"
 
 
 def _extension_config(extension_id: str, value: Any) -> ExtensionConfig:
