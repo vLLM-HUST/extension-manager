@@ -133,13 +133,14 @@
       "const": "CLOCK_MONOTONIC_RAW"
     },
     "startup_start_ns": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 0
     },
     "ready_ns": {
-      "type": "integer",
+      "type": ["integer", "null"],
       "minimum": 1
     },
+    "entry_release_ns": {"type": "integer", "minimum": 1},
     "startup_phases": {},
     "requests": {
       "type": "array",
@@ -170,11 +171,11 @@
           "minimum": 0
         },
         "process_messages": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 0
         },
         "evidence_bytes": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 0
         },
         "gate_open_ms": {
@@ -424,22 +425,22 @@
             "additionalProperties": false,
             "properties": {
               "discovery": {
-                "type": "null"
+                "anyOf": [{"type": "null"}, {"$ref": "#/definitions/interval"}]
               },
               "validation": {
-                "type": "null"
+                "anyOf": [{"type": "null"}, {"$ref": "#/definitions/interval"}]
               },
               "planning": {
-                "type": "null"
+                "anyOf": [{"type": "null"}, {"$ref": "#/definitions/interval"}]
               },
               "rendering": {
-                "type": "null"
+                "anyOf": [{"type": "null"}, {"$ref": "#/definitions/interval"}]
               },
               "evidence_setup": {
-                "type": "null"
+                "anyOf": [{"type": "null"}, {"$ref": "#/definitions/interval"}]
               },
               "worker_loading": {
-                "type": "null"
+                "anyOf": [{"type": "null"}, {"$ref": "#/definitions/interval"}]
               }
             }
           }
@@ -447,6 +448,15 @@
       },
       "else": {
         "properties": {
+          "startup_start_ns": {"type": "integer"},
+          "ready_ns": {"type": "integer"},
+          "entry_release_ns": false,
+          "resources": {
+            "properties": {
+              "process_messages": {"type": "integer"},
+              "evidence_bytes": {"type": "integer"}
+            }
+          },
           "startup_phases": {
             "type": "object",
             "required": [

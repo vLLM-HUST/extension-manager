@@ -387,6 +387,14 @@ def evidence_counts(paths: list[str]) -> tuple[int, int]:
     return messages, size
 
 
+def start_evidence_counts(run_dir: Path) -> tuple[int, int]:
+    from experiments.formal_campaign.h4_pair_activation import final_host_bytes
+
+    guard = load_object(run_dir / "activation/activation-guard-receipt.json")
+    journal = final_host_bytes(run_dir, guard)
+    return journal.count(b"\n"), len(journal)
+
+
 def port_closed(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=1):
@@ -530,6 +538,8 @@ def execute_start(
     phase_times: dict[str, dict[str, int] | None] = {}
     cost_path = run_dir / "cost-observation.json"
     health_observation = {}
+    release = None
+    product_phases = None
     process: subprocess.Popen[bytes] | None = None
     sampler: ResourceSampler | None = None
     identity = launcher_identity()
@@ -560,7 +570,7 @@ def execute_start(
                 cursor = now_ns() if commands else begin
                 phase_times[phase] = {"start_ns": begin, "end_ns": cursor}
             worker_start = cursor
-            active_phase = "worker_loading"
+            active_phase = "activation" if source_owned else "worker_loading"
             phase_begin = worker_start
             process = subprocess.Popen(
                 definition["server_command"],
@@ -621,6 +631,19 @@ def execute_start(
                         )
                     time.sleep(0.01)
                 verify_live_activation(run_dir, definition, sampler.root)
+                from experiments.formal_campaign.h4_source_owned_intake import (
+                    replay_product,
+                    trace_files,
+                )
+
+                ready_document = json.loads(activation_ready.read_bytes())
+                directory = activation_ready.parent / "product-trace"
+                refs = {
+                    slot: bind_file(path, output_root) if path.is_file() else None
+                    for slot, (path, _) in trace_files(
+                        directory, ready_document
+                    ).items()
+                }
                 launch_timing_path = (
                     run_dir / "activation" / "actual-product-launch-timing.json"
                 )
@@ -633,13 +656,27 @@ def execute_start(
                     "common_qualification_phases": phase_times,
                     "product_launch": bind_file(launch_timing_path, output_root),
                     "health_observation": health_observation,
-                    "phase_bins": "unobserved",
+                    "phase_bins": "product-trace/v1",
+                    "product_traces": refs,
+                    "activation_ready": bind_file(activation_ready, output_root),
+                    "runtime_closure": bind_file(
+                        activation_ready.parent / "actual-runtime-source-closure.json",
+                        output_root,
+                    ),
                     "measurement_scope": "actual-product-Popen-to-health200",
                 }
-                cost_path.write_text(json.dumps(cost_document, sort_keys=True) + "\n")
                 startup_start = product_timing["product_popen_before_ns"]
                 ready = health_observation["observed_ns"]
-                phase_times = dict.fromkeys((*PHASES, "worker_loading"))
+                active_phase = "product_timing"
+                product_phases = replay_product(
+                    output_root,
+                    directory,
+                    ready_document,
+                    refs,
+                    startup_start,
+                    ready,
+                    now_ns(),
+                )
             else:
                 ready = now_ns()
                 phase_times["worker_loading"] = {
@@ -649,6 +686,11 @@ def execute_start(
             workload = campaign["workload"] | {
                 "served_model": definition["served_model"]
             }
+            if source_owned:
+                active_phase = "requests"
+                release = now_ns()
+                cost_document["entry_release_ns"] = release
+                cost_path.write_text(json.dumps(cost_document, sort_keys=True) + "\n")
             requests = drive_requests(launch_spec["endpoint_url"], workload)
             if not source_owned:
                 _, peak_rss = process_group_usage(process.pid)
@@ -658,7 +700,7 @@ def execute_start(
                 verify_live_activation(run_dir, definition, sampler.root)
         except Exception as exc:
             failure_time = now_ns()
-            if ready is None:
+            if ready is None and not source_owned:
                 phase_times.setdefault(
                     active_phase,
                     {"start_ns": phase_begin, "end_ns": failure_time},
@@ -672,7 +714,14 @@ def execute_start(
             log.write(f"\nrunner failure: {exc}\n".encode())
         finally:
             if sampler is not None and sampler.thread.is_alive():
-                sampled_resources = sampler.finish()
+                try:
+                    sampled_resources = sampler.finish()
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    log.write(f"resource finalization failure: {exc}\n".encode())
+                    failure = failure or {
+                        "phase": "resources",
+                        "class": type(exc).__name__,
+                    }
             if process is not None:
                 if source_owned and sampler is not None:
                     terminate_source_owned(process, sampler, run_dir)
@@ -684,7 +733,20 @@ def execute_start(
     process_snapshot = run_dir / "process-snapshot.json"
     snapshot_document = {"start_id": start_id, "process_identity": identity}
     if source_owned:
-        phase_times = dict.fromkeys((*PHASES, "worker_loading"))
+        phase_times = product_phases or dict.fromkeys((*PHASES, "worker_loading"))
+        if failure:
+            snapshot_document["failed_product_traces"] = [
+                bind_file(path, output_root)
+                for path in sorted(
+                    (run_dir / "activation/product-trace").glob("*.jsonl")
+                )
+            ]
+            snapshot_document["failed_health_observation"] = health_observation
+            failed_launch = run_dir / "activation/actual-product-launch-timing.json"
+            if failed_launch.is_file():
+                snapshot_document["failed_product_launch"] = bind_file(
+                    failed_launch, output_root
+                )
         snapshot_document["source_owned_pair"] = {
             "cost_observation": bind_file(cost_path, output_root)
             if cost_path.exists()
@@ -716,9 +778,18 @@ def execute_start(
     device_observation = None
     if device_check:
         if source_owned:
-            result = subprocess.run(
-                device_check, env=env, capture_output=True, check=False
-            )
+            try:
+                result = subprocess.run(
+                    device_check, env=env, capture_output=True, check=False
+                )
+            except OSError as exc:
+                result = subprocess.CompletedProcess(
+                    device_check, -1, b"", str(exc).encode()
+                )
+                failure = failure or {
+                    "phase": "device_cleanup",
+                    "class": type(exc).__name__,
+                }
             device_stdout = run_dir / "device-cleanup.stdout"
             device_stderr = run_dir / "device-cleanup.stderr"
             device_stdout.write_bytes(result.stdout)
@@ -745,8 +816,26 @@ def execute_start(
             else None
         )
     cleanup_report.write_text(json.dumps(cleanup_document, sort_keys=True) + "\n")
-    assert ready is not None
-    messages, evidence_size = evidence_counts(definition.get("evidence_paths", []))
+    if source_owned and failure:
+        ready = health_observation.get("observed_ns")
+        product_path = run_dir / "activation/actual-product-launch-timing.json"
+        startup_start = None
+        if product_path.is_file():
+            with contextlib.suppress(KeyError, ValueError, TypeError):
+                startup_start = json.loads(product_path.read_bytes())[
+                    "product_popen_before_ns"
+                ]
+    else:
+        assert ready is not None
+    if source_owned:
+        messages = evidence_size = None
+        if not failure:
+            try:
+                messages, evidence_size = start_evidence_counts(run_dir)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                failure = {"phase": "evidence_counts", "class": type(exc).__name__}
+    else:
+        messages, evidence_size = evidence_counts(definition.get("evidence_paths", []))
     child_bindings = {
         "raw_log": bind_file(raw_log, output_root),
         "request_results": bind_file(request_results, output_root),
@@ -772,6 +861,7 @@ def execute_start(
         "startup_start_ns": startup_start,
         "ready_ns": ready,
         "startup_phases": phase_times,
+        **({"entry_release_ns": release} if release is not None else {}),
         "requests": requests,
         "resources": {
             "cpu_ms": sampled_resources["cpu_ms"],
@@ -842,7 +932,12 @@ def execute_start(
                 )
 
                 verify_start(record, raw, output_root)
-        except ValueError as exc:
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            if source_owned:
+                raw["resources"].update(process_messages=None, evidence_bytes=None)
+                raw_path.write_text(json.dumps(raw, indent=2, sort_keys=True) + "\n")
+                artifacts["raw_measurement"] = bind_file(raw_path, output_root)
+            record["metrics"] = {}
             record["status"] = "failed"
             record["failure"] = {
                 "phase": "measurement_verification",
@@ -886,6 +981,15 @@ def main() -> int:
             raise ValueError("H4 source-owned helpers lack admitted published source")
         if not launch_spec.get("npu_memory_command"):
             raise ValueError("actual H4 device memory read is unregistered")
+        from experiments.formal_campaign.h4_npu_observation import (
+            validate_mapping_commands,
+        )
+        from experiments.formal_campaign.h4_pair_activation import (
+            validate_launch_bindings,
+        )
+
+        validate_mapping_commands(launch_spec)
+        validate_launch_bindings(launch_spec, campaign, source_provenance.subjects)
     if args.validate_only:
         print(json.dumps({"status": "validated", "starts": 9}, sort_keys=True))
         return 0

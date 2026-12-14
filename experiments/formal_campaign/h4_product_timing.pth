@@ -1,0 +1,1 @@
+import os; os.getenv("ECPA_H4_PRODUCT_TRACE") and __import__("vllm_hust_ext.product_timing", fromlist=["install"]).install()

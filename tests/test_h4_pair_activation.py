@@ -127,6 +127,137 @@ class PairBoundaries(unittest.TestCase):
             )
         )
 
+    def test_reversed_pair_in_single_worker_rejected(self):
+        rows = self.raw.splitlines(keepends=True)
+        rows[-2], rows[-1] = rows[-1], rows[-2]
+        with self.assertRaisesRegex(ValueError, "invocation order"):
+            self.roster(b"".join(rows))
+
+    def test_duplicate_or_late_reverse_rejected(self):
+        rows = self.raw.splitlines(keepends=True)
+        for tail in (rows[-1:], rows[-2:], rows[-2:][::-1]):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                self.roster(self.raw + b"".join(tail))
+
+    def test_interleaved_slots_keep_independent_order(self):
+        rows = self.raw.splitlines(keepends=True)
+        self.assertEqual(self.roster(b"".join(rows[::2] + rows[1::2])), self.roster())
+        for i in range(0, len(rows), 2):
+            bad = rows.copy()
+            bad[i], bad[i + 1] = bad[i + 1], bad[i]
+            with self.assertRaisesRegex(ValueError, "invocation order"):
+                self.roster(b"".join(bad))
+
+    def host_spec(self):
+        repo = BASE.parents[1]
+        args = ["model", "--tensor-parallel-size", "2", "--port", "1234"]
+        commands = {
+            "ecpa": [sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", *args]
+        }
+        for arm, flag in [
+            ("manual-integration", "--manual-hooks"),
+            ("vanilla-vllm-entry-points", "--enable-entrypoints"),
+        ]:
+            commands[arm] = [
+                sys.executable,
+                str(BASE / "h3_dynamic_host.py"),
+                "baseline",
+                "serve",
+                "--disable-ecpa-manager",
+                flag,
+                *args,
+            ]
+        spec = dict(
+            python=sys.executable,
+            manager_repository_root=str(repo),
+            host_commands=commands,
+            health_url="http://127.0.0.1:1234/health",
+        )
+        return spec
+
+    def test_arm_argument_drift_rejected(self):
+        spec = self.host_spec()
+        commands = spec["host_commands"]
+        pair.validate_registered_commands(spec)
+        commands["manual-integration"].append("--enforce-eager")
+        with self.assertRaisesRegex(ValueError, "identical Host"):
+            pair.validate_registered_commands(spec)
+
+    def test_preflight_binds_actual_commands_without_launch(self):
+        from experiments.formal_campaign import source_provenance as source
+
+        fixed = dict(
+            manager_commit="a" * 40,
+            host_commit="b" * 40,
+            accelerator_commit="c" * 40,
+            plugins={"fixture": {"commit": "d" * 40}},
+        )
+        campaign = dict(
+            cell_id="compatible-resource-pair.lifecycle-only", fixed_identity=fixed
+        )
+        spec = self.host_spec()
+        spec.update(
+            schema=pair.SCHEMA,
+            scope=campaign["cell_id"],
+            enabled_bundles=list(pair.IDS),
+            fixed_identity=fixed,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "activation.json"
+            path.write_bytes(pair.canonical(spec))
+            launch = dict(arms={}, health_url=spec["health_url"])
+            for arm in spec["host_commands"]:
+                cmd = [
+                    sys.executable,
+                    str(BASE / "h4_pair_activation.py"),
+                    "--config",
+                    str(path),
+                    "--config-sha256",
+                    pair.sha(path.read_bytes()),
+                    "--arm",
+                    arm,
+                ]
+                phases = {
+                    name: [cmd + ["--phase", name]]
+                    for name in (
+                        "discovery",
+                        "validation",
+                        "planning",
+                        "rendering",
+                        "evidence_setup",
+                    )
+                }
+                launch["arms"][arm] = dict(
+                    server_command=cmd,
+                    phase_commands=phases,
+                    environment={"ECPA_H4_SOURCE_OWNED_PAIR": "1"},
+                )
+            pair.validate_launch_bindings(launch, campaign, source.subjects)
+            for field, value in [
+                ("arm", "manual-integration"),
+                ("phase", "planning"),
+                ("health", "http://other"),
+                ("digest", "0" * 64),
+                ("commit", "1" * 40),
+            ]:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    bad = copy.deepcopy(launch)
+                    config = copy.deepcopy(campaign)
+                    arm = bad["arms"]["ecpa"]
+                    if field == "arm":
+                        arm["server_command"][-1] = value
+                    elif field == "phase":
+                        arm["phase_commands"]["validation"][0][-1] = value
+                    elif field == "health":
+                        bad["health_url"] = value
+                    elif field == "commit":
+                        config["fixed_identity"]["host_commit"] = value
+                    else:
+                        arm["server_command"][5] = value
+                        for phase in arm["phase_commands"].values():
+                            phase[0][5] = value
+                    pair.validate_launch_bindings(bad, config, source.subjects)
+
     def test_one_EP_cannot_fill_both(self):
         raw = (
             b"\n".join(

@@ -246,6 +246,32 @@ def test_runner_executes_requests_and_reclaims_fixture_process(tmp_path: Path):
     )
     assert runner.port_closed("127.0.0.1", port)
 
+    # Reuse real fixture HTTP bytes and dispatch times for source-owned metric replay.
+    import jsonschema
+
+    raw = json.loads(
+        (tmp_path / "runs" / record["start_id"] / "raw-measurement.json").read_bytes()
+    )
+    raw["launch_definition"]["environment"]["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
+    begin = raw["startup_start_ns"]
+    raw["entry_release_ns"] = raw["ready_ns"] + 1
+    raw["startup_phases"] = dict.fromkeys((*runner.PHASES, "worker_loading"))
+    raw["startup_phases"]["worker_loading"] = {
+        "start_ns": begin + 10,
+        "end_ns": begin + 30,
+    }
+    jsonschema.Draft7Validator(
+        json.loads((SCRIPT_DIR / "h4-raw-artifact.schema.json").read_bytes())
+    ).validate(raw)
+    metrics = runner._recompute_h4_metrics(record, raw, campaign)
+    assert metrics["startup_phases_ms"]["worker_loading"] == 20 / 1e6
+    assert metrics["startup_phases_ms"]["discovery"] is None
+    assert metrics["entry_release_ms"] > metrics["startup_phases_ms"]["total"]
+    assert metrics["gate_open_ms"] is None
+    jsonschema.Draft7Validator(
+        json.loads((SCRIPT_DIR / "record.schema.json").read_bytes())
+    ).validate(dict(record, metrics=metrics))
+
 
 def test_frozen_environment_unsets_inherited_device_mapping(monkeypatch):
     runner = load_runner()
@@ -421,3 +447,92 @@ def test_actual_main_still_rejects_unregistered_arm(tmp_path, monkeypatch):
         ValueError, match="ecpa launch spec differs from registered command"
     ):
         runner.main()
+
+
+@pytest.mark.parametrize("cleanup", [["true"], ["/absent-h4-fixture"]])
+def test_failed_qualification_has_no_product_or_http_timestamp(tmp_path, cleanup):
+    import jsonschema
+
+    runner = load_runner()
+    campaign = runner.load_h4_campaign(campaign_file(tmp_path))
+    launch = launch_spec()
+    arm = "ecpa"
+    definition = launch["arms"][arm]
+    definition["environment"]["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
+    definition["phase_commands"] = {"planning": [["false"]]}
+    launch["device_cleanup_command"] = cleanup
+    receipt_path = tmp_path / "receipt.json"
+    receipt_path.write_text(json.dumps(exact_receipt(runner, campaign, launch)))
+    record = runner.execute_start(
+        campaign, receipt_path, launch, tmp_path / "runs", 1, arm
+    )
+    assert record["status"] == "failed" and record["failure"]["phase"] == "planning"
+    assert record["cleanup"]["devices_reclaimed"] == (cleanup == ["true"])
+    assert record["metrics"] == {}
+    path = tmp_path / "runs" / record["start_id"] / "raw-measurement.json"
+    raw = json.loads(path.read_bytes())
+    assert raw["startup_start_ns"] is raw["ready_ns"] is None
+    assert (
+        raw["resources"]["process_messages"]
+        is raw["resources"]["evidence_bytes"]
+        is None
+    )
+    assert "entry_release_ns" not in raw
+    assert all(v is None for v in raw["startup_phases"].values())
+    jsonschema.Draft7Validator(
+        json.loads((SCRIPT_DIR / "h4-raw-artifact.schema.json").read_bytes())
+    ).validate(raw)
+
+
+def test_start_evidence_uses_only_own_final_snapshot(tmp_path):
+    runner = load_runner()
+    guards = []
+    for repetition in (1, 2, 3):
+        run = tmp_path / f"cell-r{repetition}-ecpa"
+        folder = run / "activation"
+        folder.mkdir(parents=True)
+        payload = b'{"label":"\xc3\xa9"}\n' * repetition
+        final = folder / "final-Host-byte-snapshot.jsonl"
+        final.write_bytes(payload)
+        (folder / "ready-Host-byte-snapshot.jsonl").write_bytes(payload[:15])
+        digest = hashlib.sha256(payload).hexdigest()
+        guard = dict(
+            passed=True,
+            final_original_journal=dict(
+                byte_exact_snapshot=dict(path=str(final), sha256=digest),
+                original_identity=dict(size=len(payload)),
+                original_sha256=digest,
+            ),
+        )
+        receipt = folder / "activation-guard-receipt.json"
+        receipt.write_text(json.dumps(guard))
+        guards.append(guard)
+        assert runner.start_evidence_counts(run) == (repetition, len(payload))
+    receipt.write_text(json.dumps(guards[0]))
+    with pytest.raises(ValueError, match="another start"):
+        runner.start_evidence_counts(run)
+    receipt.write_text(json.dumps(guards[-1]))
+    final.unlink()
+    with pytest.raises(ValueError):
+        runner.start_evidence_counts(run)
+
+
+@pytest.mark.parametrize("raw", [b"", b"{} ", b"{}\n\n", b" \n"])
+def test_unusable_journal_cannot_become_zero(tmp_path, raw):
+    runner = load_runner()
+    folder = tmp_path / "activation"
+    folder.mkdir()
+    path = folder / "final-Host-byte-snapshot.jsonl"
+    path.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    guard = dict(
+        passed=True,
+        final_original_journal=dict(
+            byte_exact_snapshot=dict(path=str(path), sha256=digest),
+            original_identity=dict(size=len(raw)),
+            original_sha256=digest,
+        ),
+    )
+    (folder / "activation-guard-receipt.json").write_text(json.dumps(guard))
+    with pytest.raises(ValueError, match="incomplete"):
+        runner.start_evidence_counts(tmp_path)

@@ -157,6 +157,7 @@
         "measurement_scope"
       ],
       "properties": {
+        "entry_release_ms": {"type": "number", "exclusiveMinimum": 0},
         "startup_phases_ms": {
           "type": "object",
           "required": [
@@ -171,22 +172,22 @@
           "additionalProperties": false,
           "properties": {
             "discovery": {
-              "type": "null"
+              "type": ["number", "null"], "exclusiveMinimum": 0
             },
             "validation": {
-              "type": "null"
+              "type": ["number", "null"], "exclusiveMinimum": 0
             },
             "planning": {
-              "type": "null"
+              "type": ["number", "null"], "exclusiveMinimum": 0
             },
             "rendering": {
-              "type": "null"
+              "type": ["number", "null"], "exclusiveMinimum": 0
             },
             "worker_loading": {
-              "type": "null"
+              "type": ["number", "null"], "exclusiveMinimum": 0
             },
             "evidence_setup": {
-              "type": "null"
+              "type": ["number", "null"], "exclusiveMinimum": 0
             },
             "total": {
               "type": "number",

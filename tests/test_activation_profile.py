@@ -196,6 +196,21 @@ def test_binding_drift_fails_closed(installation, monkeypatch, drift):
         activation.configure_activation("entry-points-unmanaged", profile=profile)
 
 
+@pytest.mark.parametrize("matched", [True, False])
+def test_selected_kv_manual_order(installation, monkeypatch, matched):
+    profile, _, _, _ = installation
+    plugins = fake_host(monkeypatch)
+    calls = []
+    profiler = "request_lifecycle_profiler"
+    plugins.load_plugins_by_group = lambda **kw: {"ascend": None, profiler: None}
+    plugins._invoke_general_plugin = lambda name, fn: calls.append(name)
+    monkeypatch.setenv("ECPA_H4_SOURCE_OWNED_PAIR", "1" if matched else "0")
+    activation.configure_activation("explicit-manual-hooks", profile=profile)
+    plugins.load_general_plugins()
+    pair = [profile_api.NAME, profiler]
+    assert calls == ["ascend", *(pair if matched else reversed(pair))]
+
+
 def test_manual_revalidates_provider_even_after_same_pid_loaded(
     installation, monkeypatch
 ):

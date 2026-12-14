@@ -21,10 +21,16 @@ from urllib.parse import urlparse
 from jsonschema import Draft7Validator
 
 try:
-    from experiments.formal_campaign import source_provenance
+    from experiments.formal_campaign import (
+        h4_npu_observation,
+        h4_pair_activation,
+        source_provenance,
+    )
 except ModuleNotFoundError as error:
     if error.name not in {"experiments", "experiments.formal_campaign"}:
         raise
+    import h4_npu_observation
+    import h4_pair_activation
     import source_provenance
 
 HERE = Path(__file__).resolve().parent
@@ -116,6 +122,8 @@ def validate_launch_spec(launch: dict[str, Any]) -> None:
         raise ValueError("H4 source-owned observation must be matched across all arms")
     if all(source_owned) and not launch.get("npu_memory_command"):
         raise ValueError("source-owned H4 must register its actual device memory read")
+    if all(source_owned):
+        h4_npu_observation.validate_mapping_commands(launch)
     for arm in ARMS:
         definition = launch["arms"][arm]
         served_models.add(definition["served_model"])
@@ -219,6 +227,9 @@ def build_receipt(
     launch = load_object(launch_raw, "launch spec")
     validate_campaign(campaign, campaign_path)
     validate_launch_spec(launch)
+    h4_pair_activation.validate_launch_bindings(
+        launch, campaign, source_provenance.subjects
+    )
     fixed = campaign["fixed_identity"]
     if manager_source["candidate_commit"] != fixed["manager_commit"]:
         raise ValueError("manager source observation differs from campaign")
@@ -338,10 +349,11 @@ def main() -> None:
         "vLLM-HUST/vllm-hust",
         fixed.get("host_commit", ""),
     )
+    launch_raw = args.launch_spec.read_bytes()
     receipt = build_receipt(
         campaign_raw=campaign_raw,
         campaign_path=args.campaign,
-        launch_raw=args.launch_spec.read_bytes(),
+        launch_raw=launch_raw,
         manager_repo=args.manager_repo,
         manager_source=manager_source,
         host_source=host_source,
@@ -355,9 +367,9 @@ def main() -> None:
             fixed["manager_commit"],
             "h4",
             h4_source_owned=all(
-                load_object(args.launch_spec.read_bytes(), "launch spec")["arms"][arm][
-                    "environment"
-                ].get("ECPA_H4_SOURCE_OWNED_PAIR")
+                load_object(launch_raw, "launch spec")["arms"][arm]["environment"].get(
+                    "ECPA_H4_SOURCE_OWNED_PAIR"
+                )
                 == "1"
                 for arm in ARMS
             ),

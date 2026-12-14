@@ -111,6 +111,7 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
 
     require(raw.endswith(b"\n"), "incomplete original Host journal tail")
     roster = {name: {} for name in EPS}
+    invoked = {}
     for line in raw.splitlines():
         event = parse_host_event(line)
         require(
@@ -145,11 +146,9 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
             and event["observation_kind"] == "loader_lifecycle"
         ):
             slot = (process["role"], process["ordinal"])
-            if slot in roster[ep["name"]]:
-                require(
-                    roster[ep["name"]][slot]["process"] == process,
-                    "original role epoch changed",
-                )
+            require(slot in SLOTS, "unexpected H4 loader slot")
+            require(slot not in roster[ep["name"]], "duplicate H4 loader invocation")
+            invoked.setdefault(slot, []).append(ep["name"])
             roster[ep["name"]][slot] = {
                 "process": process,
                 "kernel": k,
@@ -161,6 +160,10 @@ def source_owned_roster(raw, launch, host, identity, *, descendant_check=descend
             "two-MOD loader slot coverage incomplete: " + name,
         )
     for slot in SLOTS:
+        require(
+            invoked[slot] == ["ascend_kvcompress", "request_lifecycle_profiler"],
+            "H4 invocation order must be KVCompress then Profiler",
+        )
         require(
             roster["ascend_kvcompress"][slot]["process"]
             == roster["request_lifecycle_profiler"][slot]["process"],
@@ -201,6 +204,27 @@ class PeerListener:
             },
         )
         return connection, address
+
+
+def final_host_bytes(run_dir, guard):
+    """Only the final snapshot for this start, including its ready prefix once."""
+    journal = guard["final_original_journal"]
+    ref = journal["byte_exact_snapshot"]
+    expected = Path(run_dir).resolve() / "activation/final-Host-byte-snapshot.jsonl"
+    require(
+        Path(ref["path"]) == expected, "final Host journal belongs to another start"
+    )
+    require(expected.is_file(), "final Host journal missing")
+    raw = checked(ref)
+    require(
+        guard["passed"] is True
+        and raw.endswith(b"\n")
+        and all(line.strip() for line in raw.splitlines())
+        and journal["original_sha256"] == sha(raw)
+        and journal["original_identity"]["size"] == len(raw),
+        "final Host journal incomplete or changed",
+    )
+    return raw
 
 
 def snapshot_original(path, output, name):
@@ -437,6 +461,7 @@ def validate_registered_commands(spec, wrapper_argv=None):
             "exact source-owned wrapper argv required",
         )
     baseline = repo / "experiments/formal_campaign/h3_dynamic_host.py"
+    serve_args = {}
     for arm, argv in spec["host_commands"].items():
         if arm == "ecpa":
             require(
@@ -470,13 +495,78 @@ def validate_registered_commands(spec, wrapper_argv=None):
                 argv[: len(prefix)] == prefix,
                 "baseline must use actual admitted independent Host activation flags",
             )
+        serve_args[arm] = argv[4:] if arm == "ecpa" else argv[len(prefix) :]
         require(
             argv.count("--tensor-parallel-size") == 1
+            and argv[-1] not in {"--tensor-parallel-size", "--port"}
             and argv[argv.index("--tensor-parallel-size") + 1] == "2"
             and argv.count("--port") == 1
             and spec["health_url"]
             == "http://127.0.0.1:" + argv[argv.index("--port") + 1] + "/health",
             "actual TP2 Host/loopback endpoint differs",
+        )
+
+    require(
+        set(serve_args) == {"ecpa", "manual-integration", "vanilla-vllm-entry-points"}
+        and all(args == serve_args["ecpa"] for args in serve_args.values()),
+        "three H4 arms must share identical Host serve arguments",
+    )
+
+
+def validate_launch_bindings(launch, campaign, subjects):
+    """Read the frozen activation bytes before registration or any product start."""
+    flags = [
+        arm["environment"].get("ECPA_H4_SOURCE_OWNED_PAIR") == "1"
+        for arm in launch["arms"].values()
+    ]
+    if not any(flags):
+        return
+    require(all(flags), "mixed H4 activation modes")
+    phases = ("discovery", "validation", "planning", "rendering", "evidence_setup")
+    shared = None
+    for arm, definition in launch["arms"].items():
+        argv = definition["server_command"]
+        require(
+            len(argv) == 8 and argv[-1] == arm,
+            "activation arm differs from scheduled arm",
+        )
+        require(
+            "ECPA_H4_RUN_DIRECTORY" not in definition["environment"],
+            "runner owns the start directory",
+        )
+        require(
+            definition["phase_commands"]
+            == {name: [argv + ["--phase", name]] for name in phases},
+            "qualification phases differ from registered activation",
+        )
+        path = Path(argv[3])
+        require(
+            path.is_absolute() and path.is_file() and path.resolve() == path,
+            "activation config must be a canonical file",
+        )
+        raw = path.read_bytes()
+        require(
+            sha(raw) == argv[5].removeprefix("sha256:"),
+            "activation config digest differs",
+        )
+        require(
+            shared is None or raw == shared, "three arms use different activation bytes"
+        )
+        shared = raw
+        spec = json.loads(raw)
+        validate_registered_commands(spec, argv)
+        require(
+            spec["schema"] == SCHEMA
+            and spec["scope"]
+            == campaign["cell_id"]
+            == "compatible-resource-pair.lifecycle-only"
+            and spec["enabled_bundles"] == list(IDS)
+            and spec["health_url"] == launch["health_url"],
+            "activation scope, bundles or health URL differ",
+        )
+        require(
+            subjects(spec["fixed_identity"]) == subjects(campaign["fixed_identity"]),
+            "activation source commits differ from campaign",
         )
 
 
@@ -565,6 +655,19 @@ def execute(spec_path, arm, expected_sha256):
     for k in _EVIDENCE_ENVIRONMENT:
         env.pop(k, None)
     env.pop("ECPA_H4_RUN_DIRECTORY", None)
+    import sysconfig
+
+    bootstrap = Path(sysconfig.get_path("purelib")) / "h4_product_timing.pth"
+    require(
+        bootstrap.is_file()
+        and bootstrap.read_bytes()
+        == Path(__file__).with_name(bootstrap.name).read_bytes(),
+        "frozen H4 loader timing bootstrap missing or changed",
+    )
+    trace = output / "product-trace"
+    trace.mkdir(mode=0o700)
+    env["ECPA_H4_PRODUCT_TRACE"] = str(trace)
+    env["ECPA_H4_SOURCE_OWNED_PAIR"] = "1"
     env["TRITON_CACHE_DIR"] = str(output / "triton-cache")
     manager = host = listener = process = None
     epoch = None
@@ -1123,8 +1226,7 @@ def verify_archived_activation(
         canonical(spec["original_h4_lifecycle_scope"]["execution_plan"]) + b"\n"
     )
     require(
-        typed.plugins
-        == tuple(PluginIdentity(**p) for p in spec["plugin_identities"])
+        typed.plugins == tuple(PluginIdentity(**p) for p in spec["plugin_identities"])
         and all(o.event == "invoked" for o in typed.obligations),
         "archived original H4 scope ownership changed",
     )
@@ -1174,7 +1276,7 @@ def verify_archived_activation(
             "archived baseline context differs",
         )
     ready_raw = checked(ready["ready_original_journal"]["byte_exact_snapshot"])
-    final_raw = checked(final["final_original_journal"]["byte_exact_snapshot"])
+    final_raw = final_host_bytes(run_dir, final)
     require(
         final_raw.startswith(ready_raw)
         and ready["ready_original_journal"]["original_sha256"] == sha(ready_raw)
@@ -1192,6 +1294,13 @@ def verify_archived_activation(
             == final["final_original_journal"]["original_identity"][k],
             "original journal inode/owner changed",
         )
+    ready_roster = source_owned_roster(
+        ready_raw,
+        ready["native_launch"],
+        host,
+        lambda pid: required[pid],
+        descendant_check=observed_ancestor,
+    )
     roster = source_owned_roster(
         final_raw,
         ready["native_launch"],
@@ -1200,7 +1309,7 @@ def verify_archived_activation(
         descendant_check=observed_ancestor,
     )
     require(
-        roster == ready["actual_roster"] == final["final_live_roster"],
+        roster == ready_roster == ready["actual_roster"] == final["final_live_roster"],
         "archived original two-MOD loader roster differs",
     )
     refs = {p.name: reference(p) for p in root.iterdir() if p.is_file()}
@@ -1215,6 +1324,8 @@ def verify_archived_activation(
         "raw_artifacts": refs,
         "independent_epoch_archive": reference(resource_archive),
         "original_journal": final["final_original_journal"],
+        "process_messages": len(final_raw.splitlines()),
+        "evidence_bytes": len(final_raw),
         "native_KV_completion_claim": False,
         "public_release_claim": False,
     }
