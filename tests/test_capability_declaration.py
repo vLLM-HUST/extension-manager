@@ -9,13 +9,14 @@ import os
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from vllm_hust_ext import capabilities as cap
 from vllm_hust_ext import capability_declaration as decl
 from vllm_hust_ext import cli
-from vllm_hust_ext.config import UserConfig
+from vllm_hust_ext.config import CapabilityDeclaration, UserConfig
 from vllm_hust_ext.manifest import parse_manifest
 from vllm_hust_ext.providers.vllm import VllmProvider
 
@@ -204,7 +205,6 @@ def test_validate_once_per_run_and_keep_provider_checks(pinned, monkeypatch):
 
 def test_generation_calls_live_getter_and_rejects_invalid(host, monkeypatch):
     def invalid(name):
-        from types import SimpleNamespace
 
         assert name == decl.REGISTRY
         return SimpleNamespace(
@@ -267,3 +267,99 @@ def test_cli_strips_experiment_inputs_and_rechecks(pinned, monkeypatch):
     with pytest.raises(ValueError, match="digest"):
         cli._run_command(args)
     assert len(seen) == 1
+
+
+def test_config_only_launch_checks_once_and_revalidates(pinned, monkeypatch):
+    binding = CapabilityDeclaration(str(pinned), sha(pinned))
+    monkeypatch.delenv(cap.DECLARATION)
+    monkeypatch.delenv(cap.PIN)
+    scan = decl._installation
+    calls = []
+
+    def counted():
+        calls.append(1)
+        return scan()
+
+    monkeypatch.setattr(decl, "_installation", counted)
+    with cap.launch_capabilities(binding, required=True):
+        first = cap.detect_vllm_capabilities()
+        first.protocol_versions.clear()
+        assert cap.detect_vllm_capabilities().protocol_versions == {POLICY: "1.7"}
+        assert cap.DECLARATION not in os.environ and cap.PIN not in os.environ
+    assert len(calls) == 1
+    assert "vllm" not in sys.modules
+    pinned.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="digest"), cap.launch_capabilities(binding):
+        pytest.fail("reused a declaration across launches")
+
+
+@pytest.mark.parametrize("change", [cap.DECLARATION, cap.PIN, "partial"])
+def test_environment_cannot_override_binding(pinned, monkeypatch, change):
+    binding = CapabilityDeclaration(str(pinned), sha(pinned))
+    with cap.launch_capabilities(binding):
+        assert cap.detect_vllm_capabilities().protocol_versions == {POLICY: "1.7"}
+    if change == "partial":
+        monkeypatch.delenv(cap.PIN)
+    else:
+        monkeypatch.setenv(change, "0" * 64)
+    with pytest.raises(ValueError, match="conflicts"), cap.launch_capabilities(binding):
+        pytest.fail("conflicting source accepted")
+    assert "vllm" not in sys.modules
+
+
+def test_default_requires_independent_pin_and_explicit_rollback(pinned, monkeypatch):
+    binding = CapabilityDeclaration(str(pinned), sha(pinned))
+    with (
+        pytest.raises(ValueError, match="conflicts"),
+        cap.launch_capabilities(dynamic=True),
+    ):
+        pytest.fail("ignored environment binding")
+    monkeypatch.delenv(cap.DECLARATION)
+    monkeypatch.delenv(cap.PIN)
+    with (
+        pytest.raises(ValueError, match="conflicts"),
+        cap.launch_capabilities(binding, dynamic=True),
+    ):
+        pytest.fail("ignored config binding")
+    with (
+        pytest.raises(ValueError, match="requires"),
+        cap.launch_capabilities(required=True),
+    ):
+        pytest.fail("launched without a pin")
+    assert "vllm" not in sys.modules
+    with cap.launch_capabilities(required=True, dynamic=True):
+        assert cap.detect_vllm_capabilities().protocol_versions == {POLICY: "1.7"}
+        assert "vllm" in sys.modules
+
+
+def test_cli_default_uses_manager_binding_before_provider_check(pinned, monkeypatch):
+    path = pinned.parent / "manager.json"
+    monkeypatch.setenv("VLLM_HUST_EXT_CONFIG", str(path))
+    monkeypatch.delenv(cap.DECLARATION)
+    monkeypatch.delenv(cap.PIN)
+    config = {"schema_version": 2, "extensions": {"test": {"enabled": True}}}
+    path.write_text(json.dumps(config))
+    manifest = SimpleNamespace(
+        host=SimpleNamespace(provider="vllm"),
+        runtime=SimpleNamespace(isolation="trusted_in_process"),
+        kind="in_process_plugin",
+    )
+    bundle = SimpleNamespace(bundle_id="test", manifest=manifest)
+    monkeypatch.setattr(cli, "discover_bundles", lambda ids: (bundle,))
+    checked = []
+
+    def incompatible(*args):
+        checked.append(cap.detect_vllm_capabilities().protocol_versions)
+        return SimpleNamespace(states=(cli.LifecycleState.INCOMPATIBLE,), evidence=())
+
+    monkeypatch.setattr(cli, "status_for", incompatible)
+    args = argparse.Namespace(dry_run=True, command=["vllm"])
+    with pytest.raises(ValueError, match="requires a pinned"):
+        cli._run_command(args)
+    assert checked == []
+    config["capability_declaration"] = {"path": str(pinned), "sha256": sha(pinned)}
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="incompatible extension"):
+        cli._run_command(args)
+    assert checked == [{POLICY: "1.7"}]
+    assert "vllm" not in sys.modules

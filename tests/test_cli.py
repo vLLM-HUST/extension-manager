@@ -662,7 +662,9 @@ def test_run_refuses_unverified_in_process_scheduler_policy(
     )
 
     with pytest.raises(ValueError, match="unverified trusted in-process extension"):
-        cli._run_command(SimpleNamespace(command=["vllm"], dry_run=True))
+        cli._run_command(
+            SimpleNamespace(dynamic_capabilities=True, command=["vllm"], dry_run=True)
+        )
 
 
 def test_run_refuses_unverified_third_party_in_process_provider(
@@ -830,7 +832,12 @@ def test_run_accepts_scheduler_policy_only_after_compatibility_evidence(
         cli, "plan_for", lambda *_args: ProviderPlan(extension_id, "vllm", ())
     )
 
-    assert cli._run_command(SimpleNamespace(command=["true"], dry_run=True)) == 0
+    assert (
+        cli._run_command(
+            SimpleNamespace(dynamic_capabilities=True, command=["true"], dry_run=True)
+        )
+        == 0
+    )
 
 
 def test_run_dry_run_projects_declared_plugin_activation(
@@ -866,7 +873,12 @@ def test_run_dry_run_projects_declared_plugin_activation(
         cli, "plan_for", lambda *_args: ProviderPlan(extension_id, "vllm", ())
     )
 
-    assert cli._run_command(SimpleNamespace(command=["true"], dry_run=True)) == 0
+    assert (
+        cli._run_command(
+            SimpleNamespace(dynamic_capabilities=True, command=["true"], dry_run=True)
+        )
+        == 0
+    )
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["environment"]["VLLM_PLUGINS"] == "ascend,arrival_control"
@@ -931,7 +943,12 @@ def test_run_materializes_native_manifest_for_vllm_process(
 
     monkeypatch.setattr(cli, "supervise", supervise)
 
-    assert cli._run_command(SimpleNamespace(command=["true"], dry_run=False)) == 17
+    assert (
+        cli._run_command(
+            SimpleNamespace(dynamic_capabilities=True, command=["true"], dry_run=False)
+        )
+        == 17
+    )
 
 
 def test_run_refuses_any_enabled_incompatible_extension(

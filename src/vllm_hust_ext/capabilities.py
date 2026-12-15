@@ -11,6 +11,8 @@ from importlib import import_module
 
 from packaging.version import InvalidVersion, Version
 
+from .config import CapabilityDeclaration
+
 DECLARATION = "ECPA_EXPERIMENT_CAPABILITY_FILE"
 PIN = "ECPA_EXPERIMENT_CAPABILITY_SHA256"
 CAPABILITY_SCHEMA = "vllm.extension-capabilities/v1"
@@ -92,19 +94,34 @@ def _snapshot(value: object) -> HostCapabilities:
 
 
 _validated: ContextVar[HostCapabilities | None] = ContextVar(
-    "validated_experimental_capabilities", default=None
+    "validated_launch_capabilities", default=None
 )
 
 
 @contextmanager
-def launch_capabilities() -> Iterator[None]:
+def launch_capabilities(
+    binding: CapabilityDeclaration | None = None,
+    *,
+    required: bool = False,
+    dynamic: bool = False,
+) -> Iterator[None]:
     """Check the pinned installation once per synchronous run validation."""
-    if DECLARATION not in os.environ and PIN not in os.environ:
+    supplied = binding is not None or DECLARATION in os.environ or PIN in os.environ
+    if dynamic and supplied:
+        raise ValueError(
+            "--dynamic-capabilities conflicts with a configured Host declaration"
+        )
+    if not supplied:
+        if required and not dynamic:
+            raise ValueError(
+                "vLLM requires a pinned capability_declaration in Manager config "
+                "or an explicit --dynamic-capabilities for the live Host probe"
+            )
         yield
         return
     from .capability_declaration import load_declaration
 
-    token = _validated.set(load_declaration())
+    token = _validated.set(load_declaration(binding))
     try:
         yield
     finally:
@@ -114,10 +131,11 @@ def launch_capabilities() -> Iterator[None]:
 def detect_vllm_capabilities() -> HostCapabilities:
     """Prefer the host registry; use narrow legacy probes only when absent."""
 
-    if DECLARATION in os.environ or PIN in os.environ:
+    value = _validated.get()
+    if value is not None or DECLARATION in os.environ or PIN in os.environ:
         from .capability_declaration import load_declaration
 
-        value = _validated.get() or load_declaration()
+        value = value or load_declaration()
         return HostCapabilities(
             value.host_api_version,
             dict(value.protocol_versions),

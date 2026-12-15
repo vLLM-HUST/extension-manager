@@ -12,11 +12,13 @@ import re
 import stat
 import sys
 import zipfile
+from collections.abc import Iterator
 from importlib import import_module, metadata, util
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .capabilities import DECLARATION, PIN, HostCapabilities, _snapshot
+from .config import CapabilityDeclaration
 
 SCHEMA = "h4-experimental-host-capabilities/v1"
 REGISTRY = "vllm.plugins.extension_capabilities"
@@ -76,25 +78,68 @@ _READ_FLAGS = (
 )
 
 
-def _scan(directory: Path, prefix: str, payload: dict[str, str]) -> None:
+# Only a reviewed platform build may pin an accelerator. Never load a
+# library selected by a declaration, environment or extension config.
+_NATIVE_SCAN: tuple[str, str] | None = None
+
+
+def _members(directory: Path, prefix: str) -> Iterator[tuple[str, str]]:
     with os.scandir(directory) as entries:
         for entry in entries:
             key = prefix + "/" + entry.name
             _require(not entry.is_symlink(), "linked package member")
             if entry.is_dir(follow_symlinks=False):
                 if entry.name != "__pycache__":
-                    _scan(Path(entry.path), key, payload)
+                    yield from _members(Path(entry.path), key)
                 continue
             _require(entry.is_file(follow_symlinks=False), "invalid installed file")
-            fd = os.open(entry.path, _READ_FLAGS)
-            try:
-                _require(stat.S_ISREG(os.fstat(fd).st_mode), "invalid installed file")
-                hasher = hashlib.sha256()
-                while chunk := os.read(fd, 256 * 1024):
-                    hasher.update(chunk)
-                payload[key] = hasher.hexdigest()
-            finally:
-                os.close(fd)
+            yield key, entry.path
+
+
+def _native_scan(
+    binding: tuple[str, str], members: list[tuple[str, str]], payload: dict[str, str]
+) -> None:
+    import ctypes as c
+
+    # Same immutable installation requirement as Manager and libcrypto.
+    name, digest = binding
+    path = Path(name)
+    _require(
+        path.is_absolute()
+        and path.resolve() == path
+        and path.is_file()
+        and not path.is_symlink()
+        and _sha(path.read_bytes()) == digest,
+        "native scanner binding",
+    )
+    fn = c.CDLL(str(path)).hash_batch
+    fn.argtypes = [c.c_size_t, c.POINTER(c.c_char_p), c.c_void_p, c.c_uint]
+    fn.restype = c.c_int
+    count = len(members)
+    paths = (c.c_char_p * count)(*(os.fsencode(item[1]) for item in members))
+    out = c.create_string_buffer(count * 32)
+    error = fn(count, paths, out, 8)
+    if error:
+        raise OSError(error, os.strerror(error))
+    raw = out.raw
+    for i, (key, _) in enumerate(members):
+        payload[key] = raw[i * 32 : i * 32 + 32].hex()
+
+
+def _scan(directory: Path, prefix: str, payload: dict[str, str]) -> None:
+    if _NATIVE_SCAN is not None:
+        _native_scan(_NATIVE_SCAN, list(_members(directory, prefix)), payload)
+        return
+    for key, name in _members(directory, prefix):
+        fd = os.open(name, _READ_FLAGS)
+        try:
+            _require(stat.S_ISREG(os.fstat(fd).st_mode), "invalid installed file")
+            hasher = hashlib.sha256()
+            while chunk := os.read(fd, 256 * 1024):
+                hasher.update(chunk)
+            payload[key] = hasher.hexdigest()
+        finally:
+            os.close(fd)
 
 
 def _installation() -> tuple[dict[str, Any], dict[str, str]]:
@@ -227,9 +272,17 @@ def generate(wheel: Path, digest: str, revision: str) -> bytes:
     )
 
 
-def load_declaration() -> HostCapabilities:
-    path = Path(os.getenv(DECLARATION, ""))
+def load_declaration(binding: CapabilityDeclaration | None = None) -> HostCapabilities:
+    filename = os.getenv(DECLARATION, "")
     pin = os.getenv(PIN, "")
+    if binding is not None:
+        if DECLARATION in os.environ or PIN in os.environ:
+            _require(
+                (filename, pin) == (binding.path, binding.sha256),
+                "environment conflicts with Manager capability_declaration",
+            )
+        filename, pin = binding.path, binding.sha256
+    path = Path(filename)
     _require(
         path.is_absolute()
         and path.is_file()
