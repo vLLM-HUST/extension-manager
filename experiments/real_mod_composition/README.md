@@ -271,10 +271,11 @@ labeled as conflicting.
 The same oracle retains an auditable exclusion ledger for the batch-admission
 CLI/config surface. Pipeline Microbatch is the only frozen active bundle that
 claims `vllm.batch-admission-policy.v1` and its CLI/config projection.
-Scheduler Policy Lab and QoS Scheduler are `import_only` and claim different
-contracts; the metadata-only `Qixin-Gaoke/kv-admission-plugin` source could not
-be frozen. No synthetic competitor is substituted, so this surface remains
-unresolved and H2 remains open.
+Scheduler Policy Lab and the other scheduler candidate are `import_only` and
+claim different contracts.
+The metadata-only `Qixin-Gaoke/kv-admission-plugin` source could not be frozen.
+No synthetic competitor is substituted, so this surface remains unresolved and
+H2 remains open.
 
 Run the portable checks with:
 
